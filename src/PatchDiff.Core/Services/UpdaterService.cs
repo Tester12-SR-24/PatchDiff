@@ -708,51 +708,15 @@ public sealed class UpdaterService
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.UserAgent.ParseAdd("PatchDiff-Updater");
+        // Optional override only. We deliberately do NOT consult git's credential
+        // helpers here: `git credential fill` triggers Git for Windows' built-in
+        // credential-helper-selector window when no stored credential matches, which
+        // popped a "CredentialHelperSelector" dialog on every launch and could wedge
+        // the check entirely. The repo is public — anonymous API access is enough.
         var token = Environment.GetEnvironmentVariable("PATCHDIFF_GITHUB_TOKEN");
-        if (string.IsNullOrEmpty(token))
-        {
-            // Off the caller's thread: this may spawn `git credential fill`, a child
-            // process that can stall. It must never run on the UI thread (a stuck git
-            // froze the whole app at the quiet update check).
-            token = await Task.Run(TryGetStoredCredential).ConfigureAwait(false);
-        }
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return req;
-    }
-
-    /// <summary>Token from git's stored credential (the same one git push uses), if any.</summary>
-    static string? TryGetStoredCredential()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("git", "credential fill")
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var git = Process.Start(psi);
-            if (git is null)
-                return null;
-            git.StandardInput.Write("protocol=https\nhost=github.com\n\n");
-            git.StandardInput.Close();
-            // Bounded read: ReadToEnd() alone blocks forever when the credential helper
-            // stalls; wait, then kill the whole tree so nothing is left wedged.
-            var read = git.StandardOutput.ReadToEndAsync();
-            if (!read.Wait(5000))
-            {
-                try { git.Kill(entireProcessTree: true); } catch { }
-                return null;
-            }
-            git.WaitForExit(2000);
-            foreach (var line in read.Result.Split('\n'))
-                if (line.StartsWith("password="))
-                    return line["password=".Length..].TrimEnd('\r');
-        }
-        catch { /* git missing or credential helper refused — fall back to anonymous */ }
-        return null;
     }
 
     static void WriteUpdaterLog(string phase, Exception ex)
