@@ -55,6 +55,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        WorkTabs.SelectionChanged += (_, _) => SyncTabVisibility();
         try
         {
             var assets = Avalonia.Platform.AssetLoader.Open(new Uri("avares://PatchDiff/Assets/icon-512.png"));
@@ -607,7 +608,15 @@ public partial class MainWindow : Window
         public object Content
         {
             get => _content;
-            set { _content = value; Raise(nameof(Content)); }
+            set
+            {
+                var old = _content;
+                _content = value;
+                // Keep the host panel in sync so the control is attached exactly once,
+                // even when a tab's content is swapped in place (Overview rebuilds).
+                Owner.OnTabContentChanged(this, old, value);
+                Raise(nameof(Content));
+            }
         }
 
         public ICommand CloseCommand { get; }
@@ -673,6 +682,28 @@ public partial class MainWindow : Window
         WorkTabs.SelectedItem = model;
     }
 
+    /// <summary>
+    /// Tab contents live permanently in TabHost and are shown/hidden instead of being
+    /// attached and detached on every tab switch. Detaching a view zeroes a virtualized
+    /// list's extent, which clamped the scroll offset — the user's position was lost.
+    /// </summary>
+    public void OnTabContentChanged(object tab, object? oldContent, object? newContent)
+    {
+        if (oldContent is Control oldCtl && TabHost.Children.Contains(oldCtl))
+            TabHost.Children.Remove(oldCtl);
+        if (newContent is Control newCtl && !TabHost.Children.Contains(newCtl))
+            TabHost.Children.Add(newCtl);
+        SyncTabVisibility();
+    }
+
+    void SyncTabVisibility()
+    {
+        var selected = WorkTabs.SelectedItem as TabModel;
+        foreach (var item in WorkTabs.Items.OfType<TabModel>())
+            if (item.Content is Control c)
+                c.IsVisible = ReferenceEquals(item, selected);
+    }
+
     void CloseTab(TabModel tab)
     {
         if (ReferenceEquals(tab.Content, _activeBrowse))
@@ -680,6 +711,8 @@ public partial class MainWindow : Window
             _activeBrowse = null;
             ExportCsBtn.IsEnabled = false;
         }
+        if (tab.Content is Control c)
+            TabHost.Children.Remove(c);
         if (!ReferenceEquals(tab.Content, WorkTabs.SelectedItem))
             WorkTabs.SelectedItem = tab;
         WorkTabs.Items.Remove(tab);

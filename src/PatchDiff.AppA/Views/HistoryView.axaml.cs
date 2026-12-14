@@ -55,9 +55,13 @@ public partial class HistoryView : UserControl
         RevisionList.ItemsSource = rows;
     }
 
-    async Task Compare(RevRow? row, bool againstCurrent)
+    /// <summary>
+    /// Builds the diff for this revision row. Against the previous revision when one
+    /// exists, otherwise against the current baseline. Shows the reason and returns
+    /// null when no comparison is possible.
+    /// </summary>
+    async Task<AssemblyDiffResult?> BuildDiff(RevRow row, bool againstCurrent)
     {
-        if (row is null) return;
         try
         {
             var store = new RevisionStore();
@@ -66,7 +70,7 @@ public partial class HistoryView : UserControl
             if (newSnap is null)
             {
                 MessageBox.Show("Could not load that revision.");
-                return;
+                return null;
             }
 
             AssemblySnapshot oldSnap;
@@ -76,13 +80,13 @@ public partial class HistoryView : UserControl
                 if (row.Info.Sha256 == newSnap.Sha256)
                 {
                     MessageBox.Show("That revision is the current baseline — nothing to compare.");
-                    return;
+                    return null;
                 }
                 var clicked = store.LoadRevision(_watch.Path, row.Info.Sha256);
                 if (clicked is null)
                 {
                     MessageBox.Show("Could not load that revision.");
-                    return;
+                    return null;
                 }
                 oldSnap = clicked;
             }
@@ -92,34 +96,71 @@ public partial class HistoryView : UserControl
                 if (idx <= 0)
                 {
                     MessageBox.Show("This is the oldest revision — nothing before it.");
-                    return;
+                    return null;
                 }
                 oldSnap = store.LoadRevision(_watch.Path, revs[idx - 1].Sha256)!;
             }
 
-            var diff = new DiffService().Compare(oldSnap, newSnap,
+            return new DiffService().Compare(oldSnap, newSnap,
                 title: $"{Path.GetFileName(_watch.Path)} ({oldSnap.AssemblyVersion} → {newSnap.AssemblyVersion})");
-            if (diff.HasChanges)
-                DiffRequested?.Invoke(diff);
-            else
-                MessageBox.Show("No type changes between those revisions.");
         }
         catch (Exception ex)
         {
             MessageBox.Show($"Compare failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    async Task ShowDiff(RevRow row, bool againstCurrent)
+    {
+        var diff = await BuildDiff(row, againstCurrent);
+        if (diff is null) return;
+        if (!diff.HasChanges)
+        {
+            MessageBox.Show("No type changes between those revisions.");
+            return;
+        }
+        DiffRequested?.Invoke(diff);
+    }
+
+    /// <summary>
+    /// Writes this revision's diff as a standalone HTML report — the same report the
+    /// watcher saves for automatic diffs — and opens it in the browser. Prefers the
+    /// diff against the previous revision; for the oldest one it falls back to the
+    /// current baseline.
+    /// </summary>
+    async void OnExportHtml(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Avalonia.Controls.Control)?.DataContext is not RevRow row) return;
+        var diff = await BuildDiff(row, againstCurrent: false)
+                   ?? await BuildDiff(row, againstCurrent: true);
+        if (diff is null) return;
+        if (!diff.HasChanges)
+        {
+            MessageBox.Show("No type changes between those revisions — nothing to report.");
+            return;
+        }
+        try
+        {
+            var path = SnapshotStore.WriteHtmlReport(diff);
+            ShellOpen.Open(TopLevel.GetTopLevel(this) as Avalonia.Controls.Window, path);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Export failed: {ex.Message}");
         }
     }
 
     async void OnDiffPrev(object? sender, RoutedEventArgs e)
     {
         if ((sender as Avalonia.Controls.Control)?.DataContext is not RevRow row) return;
-        await Compare(row, againstCurrent: false);
+        await ShowDiff(row, againstCurrent: false);
     }
 
     async void OnDiffCurrent(object? sender, RoutedEventArgs e)
     {
         if ((sender as Avalonia.Controls.Control)?.DataContext is not RevRow row) return;
-        await Compare(row, againstCurrent: true);
+        await ShowDiff(row, againstCurrent: true);
     }
 
     async void OnRestore(object? sender, RoutedEventArgs e)

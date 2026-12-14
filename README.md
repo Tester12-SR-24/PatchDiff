@@ -55,9 +55,10 @@ touching the game files themselves.
 | 🔍 | **Decompiled diffs** | Full C# decompilation via `ICSharpCode.Decompiler` (the ILSpy engine). Collapsible per-type sections with line-delta badges (`+n` green / `−n` red / `~n` yellow), **Expand all / Collapse all**, per-type filter, refined side-by-side rows with line numbers, 3px left-edge accents, tinted text and ellipsised long lines. One shared vertical scrollbar moves both versions together; each side keeps its own horizontal scrollbar. |
 | 🌳 | **Assembly browser** | ILSpy-style namespace → type → member tree with the decompiled source beside it; clicking a member scrolls to and highlights it; one-click *diff vs previous / current* and `.cs` export. |
 | 🗄 | **Revision archive** | Every version of every watched DLL is kept: a manifest per revision (SHA-256, assembly version, timestamp, type count) plus the original DLL bytes, so you can study or restore any old build. |
-| 🕘 | **History & restore** | Compare any revision against the previous one or the current baseline, and save an old build back to disk with one click. |
+| 🕘 | **History & restore** | Compare any revision against the previous one or the current baseline, save an old build back to disk with one click, or **Export to HTML** — a standalone report of that revision's diff, right from the history list. |
 | 📄 | **HTML reports** | Self-contained, start-collapsed diff reports for every detected patch. |
-| 💾 | **Persistence** | Watch list, timeline, baselines and window state survive restarts; optional *Start with Windows* (Windows) so a rebooted PC keeps watching. |
+| 💾 | **Persistence** | Watch list, timeline, baselines and window state survive restarts; optional *Start with Windows* (Windows) so a rebooted PC keeps watching — and it survives reinstalls. |
+| 🖥 | **One instance** | Only one PatchDiff runs at a time. Launching it again just raises the window that's already open, so two copies never fight over the same snapshots and settings. |
 | 📥 | **Built-in updater** | The nav rail shows *Check for updates*, which highlights when a newer release is found. Clicking it downloads the release installer and runs it automatically — the Windows setup exe, or the Linux `install.sh` from the tarball — then restarts PatchDiff. |
 | 🔒 | **Local first** | Everything — DLLs, baselines, reports, settings — stays on your device. Nothing is uploaded, nothing phones home beyond the update check. |
 
@@ -85,7 +86,8 @@ The desktop app is a three-pane workbench, built for the watch → patch → dif
 - **Center — the workspace.** Closable tabs for everything you open: **Diff**
   (side-by-side decompiled diff), **Browse** (decompiled source browser), **History**
   (revision archive). A toolbar row offers *Recheck all* and *Browse*; an activity log
-  streams every detection, decompile and report at the bottom.
+  streams every detection, decompile and report at the bottom. Tab contents stay
+  attached when you switch, so your scroll position survives.
 - **Right — the inspector.** Details for the selected assembly (name, version, path)
   with one-click actions — *Open latest diff*, *Browse decompiled code*,
   *Revision history*, *Recheck*, *Remove* — and a *Recent activity* timeline.
@@ -266,8 +268,10 @@ PatchDiff is local-first: your game DLLs, baselines and reports never leave the 
 └── SettingsFile.json    settings (poll interval, revision retention…)
 ```
 
-Set the `PATCHDIFF_DATA_DIR` environment variable to redirect the entire data root anywhere
-else — useful for portable installs or running isolated instances side by side.
+You can move the entire data root somewhere else — pick a **Data folder** in the app's
+Settings (applied on the next restart), or set the `PATCHDIFF_DATA_DIR` environment
+variable, which wins over the setting. Useful for portable installs; the CLI honours
+the env var too, so you can script against a separate data root.
 
 ## 📝 Technical notes
 
@@ -276,6 +280,8 @@ else — useful for portable installs or running isolated instances side by side
 - References resolve from the DLL's own folder first (Unity's Managed folder ships its own
   BCL), falling back to the .NET Framework 4.x directories.
 - Only top-level types are tracked individually; nested types ride along in their parent.
+- The desktop app is single-instance: a second launch hands over to the running copy and
+  exits, so snapshots and the settings file are never written by two processes at once.
 - The desktop app uses Avalonia on Windows and Linux. Linux packages are available for x64
   and ARM64. There are no macOS builds.
 - A stale watch pointing into a removed folder never blocks startup — the watcher is dropped
@@ -292,12 +298,14 @@ Things the tool does that aren't obvious from the UI:
   PatchDiff archives the old DLL. After a few patches you have a local history of every
   version you've played, with decompiled source you can grep through without launching the
   game.
-- **Isolate two games side by side** — set `PATCHDIFF_DATA_DIR` to a different folder in each
-  terminal, run two instances, and watch two different games at the same time without
-  cross-contaminating baselines.
+- **Keep two games in separate data roots** — give each its own *Data folder* in Settings
+  (or `PATCHDIFF_DATA_DIR` before launching, or in the shell that runs the CLI). Only one
+  GUI instance can run at a time, but you can switch the data root — or run CLI watchers
+  against a different root in parallel — without cross-contaminating baselines.
 - **Feed the HTML report into anything** — the report is a single self-contained `.html`
   file with no external dependencies. Open it in a browser, email it, drop it in a Discord
-  channel, or script against it.
+  channel, or script against it. History ▸ *Export to HTML* writes the same kind of report
+  for any archived revision, on demand.
 - **Restore a previous build to A/B test** — History lets you save any archived revision's
   DLL bytes back to disk. If a patch broke something, you can roll back and check without
   reinstalling.

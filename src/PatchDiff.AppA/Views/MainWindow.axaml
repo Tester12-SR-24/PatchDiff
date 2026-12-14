@@ -144,7 +144,7 @@
           </DockPanel>
         </Border>
 
-        <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto">
+        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto">
           <Border Grid.Row="0" Background="#10161f" BorderBrush="#283142" BorderThickness="0,0,0,1" Padding="15,9">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
@@ -164,6 +164,11 @@
               </Button>
             </Grid>
           </Border>
+          <!-- Tab content is hosted permanently in TabHost (one child per tab, hidden
+               when inactive) so switching tabs never detaches a view — detached
+               virtualized lists clamp their scroll offset to zero, which used to
+               reset the user's position on every switch. The TabControl below renders
+               only the header strip. -->
           <TabControl x:Name="WorkTabs" Grid.Row="1" Background="#0e1219" BorderThickness="0" Padding="0">
             <TabControl.ItemTemplate>
               <DataTemplate>
@@ -176,10 +181,11 @@
               </DataTemplate>
             </TabControl.ItemTemplate>
             <TabControl.ContentTemplate>
-              <DataTemplate><ContentPresenter Content="{Binding Content}" /></DataTemplate>
+              <DataTemplate><Panel /></DataTemplate>
             </TabControl.ContentTemplate>
           </TabControl>
-          <Border Grid.Row="2" Background="#10161f" BorderBrush="#283142" BorderThickness="0,1,0,0" Padding="14,7">
+          <Grid x:Name="TabHost" Grid.Row="2" Background="#0e1219" />
+          <Border Grid.Row="3" Background="#10161f" BorderBrush="#283142" BorderThickness="0,1,0,0" Padding="14,7">
             <DockPanel>
               <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Top" Margin="0,1,14,0">
                 <TextBlock Text="ACTIVITY LOG" Classes="section-label" VerticalAlignment="Center" />

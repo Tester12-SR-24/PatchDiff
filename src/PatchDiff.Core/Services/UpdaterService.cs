@@ -59,7 +59,7 @@ public sealed class UpdaterService
     {
         try
         {
-            using var req = NewRequest(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
+            using var req = await NewRequestAsync(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return null;
@@ -174,7 +174,7 @@ public sealed class UpdaterService
             Directory.CreateDirectory(staging);
 
             progress?.Invoke("Downloading " + AppAssetName + "…");
-            using var req = NewRequest(HttpMethod.Get, release.AssetUrl);
+            using var req = await NewRequestAsync(HttpMethod.Get, release.AssetUrl);
             req.Headers.Accept.ParseAdd("application/octet-stream");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -247,7 +247,7 @@ public sealed class UpdaterService
                 File.Delete(target);
 
             progress?.Invoke($"Downloading {fileName}…");
-            using var req = NewRequest(HttpMethod.Get, release.InstallerUrl);
+            using var req = await NewRequestAsync(HttpMethod.Get, release.InstallerUrl);
             req.Headers.Accept.ParseAdd("application/octet-stream");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -302,7 +302,7 @@ public sealed class UpdaterService
                 File.Delete(target);
 
             progress?.Invoke($"Downloading {LinuxAssetName}…");
-            using var req = NewRequest(HttpMethod.Get, release.LinuxUrl);
+            using var req = await NewRequestAsync(HttpMethod.Get, release.LinuxUrl);
             req.Headers.Accept.ParseAdd("application/octet-stream");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -362,7 +362,7 @@ public sealed class UpdaterService
                 File.Delete(target);
 
             progress?.Invoke($"Downloading {AppImageAssetName}…");
-            using var req = NewRequest(HttpMethod.Get, release.AppImageUrl);
+            using var req = await NewRequestAsync(HttpMethod.Get, release.AppImageUrl);
             req.Headers.Accept.ParseAdd("application/octet-stream");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -704,13 +704,18 @@ public sealed class UpdaterService
         }
     }
 
-    static HttpRequestMessage NewRequest(HttpMethod method, string url)
+    static async Task<HttpRequestMessage> NewRequestAsync(HttpMethod method, string url)
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.UserAgent.ParseAdd("PatchDiff-Updater");
         var token = Environment.GetEnvironmentVariable("PATCHDIFF_GITHUB_TOKEN");
         if (string.IsNullOrEmpty(token))
-            token = TryGetStoredCredential();
+        {
+            // Off the caller's thread: this may spawn `git credential fill`, a child
+            // process that can stall. It must never run on the UI thread (a stuck git
+            // froze the whole app at the quiet update check).
+            token = await Task.Run(TryGetStoredCredential).ConfigureAwait(false);
+        }
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return req;
@@ -733,9 +738,16 @@ public sealed class UpdaterService
                 return null;
             git.StandardInput.Write("protocol=https\nhost=github.com\n\n");
             git.StandardInput.Close();
-            var output = git.StandardOutput.ReadToEnd();
-            git.WaitForExit(5000);
-            foreach (var line in output.Split('\n'))
+            // Bounded read: ReadToEnd() alone blocks forever when the credential helper
+            // stalls; wait, then kill the whole tree so nothing is left wedged.
+            var read = git.StandardOutput.ReadToEndAsync();
+            if (!read.Wait(5000))
+            {
+                try { git.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+            git.WaitForExit(2000);
+            foreach (var line in read.Result.Split('\n'))
                 if (line.StartsWith("password="))
                     return line["password=".Length..].TrimEnd('\r');
         }
