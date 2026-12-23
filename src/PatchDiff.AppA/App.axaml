@@ -95,8 +95,8 @@
       <Setter Property="Foreground" Value="#ff9ba2" />
     </Style>
     <Style Selector="Button.assetRow:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#202b39" />
-      <Setter Property="BorderBrush" Value="#405064" />
+      <Setter Property="Background" Value="#1a2632" />
+      <Setter Property="BorderBrush" Value="#344457" />
     </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />

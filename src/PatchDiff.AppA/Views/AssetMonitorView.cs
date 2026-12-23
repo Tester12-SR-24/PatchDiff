@@ -20,10 +20,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     readonly AssetWatchManager _manager = AssetWatchManager.Instance;
     readonly UnityAssetPreviewService _unityPreview = new();
     readonly ListBox _folders = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    readonly StackPanel _assets = new() { Spacing = 4 };
-    readonly StackPanel _history = new() { Spacing = 4 };
-    readonly StackPanel _hierarchy = new() { Spacing = 4 };
-    readonly StackPanel _classes = new() { Spacing = 4 };
+    readonly StackPanel _assets = new() { Spacing = 0 };
+    readonly StackPanel _history = new() { Spacing = 0 };
+    readonly StackPanel _hierarchy = new() { Spacing = 0 };
+    readonly StackPanel _classes = new() { Spacing = 0 };
     readonly Grid _pageHost = new();
     readonly Dictionary<AssetPage, Control> _pages = new();
     readonly Dictionary<AssetPage, int> _pageNumbers = new();
@@ -38,17 +38,17 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     readonly Dictionary<string, Dictionary<string, UnityObjectChange>> _unityObjectChangesByFile = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _unityObjectChangeNotes = new(StringComparer.OrdinalIgnoreCase);
     readonly TextBlock _heading = new() { Text = "Asset list", FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    readonly TextBlock _summary = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock _progressText = new() { FontSize = 10, Foreground = Brush("#8290a5") };
+    readonly TextBlock _summary = new() { FontSize = 12, Foreground = Brush("#aab5c5"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _progressText = new() { FontSize = 11, Foreground = Brush("#9aa8bb") };
     readonly ProgressBar _progress = new() { Height = 5, Minimum = 0, Maximum = 1, IsVisible = false };
     readonly TextBlock _detailTitle = new() { Text = "Select a file to inspect it", FontSize = 14, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock _detailMeta = new() { FontSize = 10, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock _detailHint = new() { FontSize = 10, Foreground = Brush("#e5b567"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _detailMeta = new() { FontSize = 11, Foreground = Brush("#aab5c5"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _detailHint = new() { FontSize = 11, Foreground = Brush("#e5b567"), TextWrapping = TextWrapping.Wrap };
     readonly TextBox _detailText = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, FontFamily = new FontFamily("Consolas, DejaVu Sans Mono, monospace"), FontSize = 10, Background = Brush("#10161f"), BorderThickness = new Thickness(0), MinHeight = 90 };
     readonly TextBox _assetSearchBox = new() { Watermark = "Search files and Unity objects…", Height = 36, Padding = new Thickness(10, 7), VerticalContentAlignment = VerticalAlignment.Center };
     readonly ScrollViewer _detailTextScroll = new() { VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
     readonly Image _detailImage = new() { Stretch = Stretch.Uniform, MaxHeight = 310, IsVisible = false };
-    readonly StackPanel _unityObjects = new() { Spacing = 3 };
+    readonly StackPanel _unityObjects = new() { Spacing = 0 };
     readonly TextBlock _unityObjectPageLabel = new() { FontSize = 10, Foreground = Brush("#8491a5"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     readonly Button _unityObjectsPrevious = Button("‹", "toolbar");
     readonly Button _unityObjectsNext = Button("›", "toolbar");
@@ -88,33 +88,46 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     public AssetMonitorView()
     {
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(20) };
-        var title = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, 14) };
-        title.Children.Add(new TextBlock { Text = "ASSET MONITOR", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brush("#72dcd0") });
-        title.Children.Add(new TextBlock { Text = "Browse tracked files and changes", FontSize = 23, FontWeight = FontWeight.SemiBold });
-        title.Children.Add(new TextBlock { Text = "Index Unity files, inspect embedded objects, browse folders, and track file changes.", FontSize = 12, Foreground = Brush("#9aa8bb"), TextWrapping = TextWrapping.Wrap });
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(18) };
+        var title = new StackPanel { Spacing = 4, Margin = new Thickness(2, 0, 0, 12) };
+        title.Children.Add(new TextBlock { Text = "ASSET MONITOR", FontSize = 11, FontWeight = FontWeight.Bold, Foreground = Brush("#72dcd0") });
+        title.Children.Add(new TextBlock { Text = "Browse tracked files and changes", FontSize = 25, FontWeight = FontWeight.SemiBold });
+        title.Children.Add(new TextBlock { Text = "Inspect Unity files, compare recorded changes, and browse the folder tree.", FontSize = 13, Foreground = Brush("#aab5c5"), TextWrapping = TextWrapping.Wrap });
         Grid.SetRow(title, 0); root.Children.Add(title);
 
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("300,*"), ColumnSpacing = 12 };
-        var left = Card();
+        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*"), ColumnSpacing = 0, Background = Brush("#111721") };
+        var left = new Border
+        {
+            Background = Brush("#121923"), BorderBrush = Brush("#2a3442"), BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(12, 12, 11, 12),
+        };
         var leftStack = new DockPanel();
-        var folderButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
-        var add = Button("Add folder…", "primary"); add.Click += async (_, _) => await PickFolder();
-        var remove = Button("Remove", "toolbar"); remove.Click += (_, _) => { if (_folders.SelectedItem is AssetFolderWatch f) { _manager.Remove(f); RefreshFolders(); } };
-        folderButtons.Children.Add(add); folderButtons.Children.Add(remove); DockPanel.SetDock(folderButtons, Dock.Top); leftStack.Children.Add(folderButtons);
+        var folderHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(1, 0, 1, 9) };
+        folderHeader.Children.Add(new TextBlock { Text = "WATCHED FOLDERS", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brush("#8491a5"), VerticalAlignment = VerticalAlignment.Center });
+        var add = Button("+ Add", "primary"); add.Click += async (_, _) => await PickFolder();
+        Grid.SetColumn(add, 1); folderHeader.Children.Add(add);
+        DockPanel.SetDock(folderHeader, Dock.Top); leftStack.Children.Add(folderHeader);
+        var remove = Button("Remove selected", "link");
+        remove.HorizontalAlignment = HorizontalAlignment.Left;
+        remove.Margin = new Thickness(0, 8, 0, 0);
+        remove.Click += (_, _) => { if (_folders.SelectedItem is AssetFolderWatch f) { _manager.Remove(f); RefreshFolders(); } };
+        DockPanel.SetDock(remove, Dock.Bottom); leftStack.Children.Add(remove);
         _folders.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<AssetFolderWatch>((folder, _) =>
         {
-            var panel = new StackPanel { Spacing = 3, Margin = new Thickness(2, 5) };
-            panel.Children.Add(new TextBlock { Text = System.IO.Path.GetFileName(folder.Path.TrimEnd(System.IO.Path.DirectorySeparatorChar)), FontSize = 12, FontWeight = FontWeight.SemiBold });
-            panel.Children.Add(new TextBlock { Text = MainWindow.DisplayPath(folder.Path), FontSize = 10, Foreground = Brush("#8290a5"), TextWrapping = TextWrapping.Wrap });
-            return panel;
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("10,*"), RowDefinitions = new RowDefinitions("Auto,Auto"), ColumnSpacing = 8, RowSpacing = 3 };
+            grid.Children.Add(new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center });
+            var folderName = new TextBlock { Text = System.IO.Path.GetFileName(folder.Path.TrimEnd(System.IO.Path.DirectorySeparatorChar)), FontSize = 13, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            Grid.SetColumn(folderName, 1); grid.Children.Add(folderName);
+            var path = new TextBlock { Text = MainWindow.DisplayPath(folder.Path), FontSize = 10, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap, MaxLines = 2 };
+            Grid.SetRow(path, 1); Grid.SetColumn(path, 1); grid.Children.Add(path);
+            return new Border { Padding = new Thickness(8, 9), Margin = new Thickness(0, 2), Child = grid };
         });
         _folders.SelectionChanged += (_, _) => SelectFolder(_folders.SelectedItem as AssetFolderWatch);
         leftStack.Children.Add(_folders); left.Child = leftStack; Grid.SetColumn(left, 0); body.Children.Add(left);
 
-        var right = Card();
+        var right = new Border { Background = Brush("#10161f"), Padding = new Thickness(16, 12, 14, 12) };
         var rightStack = new DockPanel();
-        var header = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 9) };
+        var header = new StackPanel { Spacing = 7, Margin = new Thickness(0, 0, 0, 10) };
         var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 7 };
         var check = Button("Recheck", "toolbar"); check.Click += (_, _) => { if (_selectedFolder is not null) _manager.Recheck(_selectedFolder); };
         var export = Button("Export HTML…", "secondary"); export.Click += async (_, _) => await Export();
@@ -123,11 +136,11 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         header.Children.Add(_summary);
         DockPanel.SetDock(header, Dock.Top); rightStack.Children.Add(header);
 
-        var progressPanel = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 8) };
+        var progressPanel = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, 8) };
         progressPanel.Children.Add(_progressText); progressPanel.Children.Add(_progress);
         DockPanel.SetDock(progressPanel, Dock.Top); rightStack.Children.Add(progressPanel);
 
-        var tabStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Margin = new Thickness(0, 0, 0, 8) };
+        var tabStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 0, 0, 8) };
         AddTab(tabStrip, AssetPage.Assets, "Asset List");
         AddTab(tabStrip, AssetPage.Hierarchy, "Scene Hierarchy");
         AddTab(tabStrip, AssetPage.Classes, "Asset Classes");
@@ -144,8 +157,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
         var note = new TextBlock
         {
-            Text = "Search file paths or Unity object names in Asset List. Expand folders and Unity files in Scene Hierarchy; object badges show changes observed against the previous indexed version.",
-            FontSize = 10, Foreground = Brush("#748197"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 10, 2, 0),
+            Text = "Search file paths or Unity object names in Asset List. Expand folders and Unity files in Scene Hierarchy to review object-level changes.",
+            FontSize = 11, Foreground = Brush("#8491a5"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 2, 0),
         };
         Grid.SetRow(note, 2); root.Children.Add(note);
         Content = root;
@@ -193,10 +206,11 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     Control BuildAssetPage()
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("1.1*,0.9*"), ColumnSpacing = 9 };
-        var listPanel = new DockPanel();
-        var filterRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 7, Margin = new Thickness(0, 0, 0, 6) };
-        var all = Button("All assets", "toolbar");
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("0.95*,1.05*"), ColumnSpacing = 0 };
+        var listPanel = new DockPanel { Margin = new Thickness(0, 0, 14, 0) };
+        var filterHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 9) };
+        filterHeader.Children.Add(new TextBlock { Text = "FILES", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brush("#8491a5"), VerticalAlignment = VerticalAlignment.Center });
+        var all = Button("Clear filters", "link");
         all.Click += (_, _) =>
         {
             _folderFilter = null; _classFilter = null; _exactAssetPath = null; _selectedAsset = null;
@@ -204,15 +218,18 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             ClearPreview(); _pageNumbers[AssetPage.Assets] = 0; RefreshPage(AssetPage.Assets);
         };
         _assetSearchBox.TextChanged += (_, _) => StartAssetSearch(_assetSearchBox.Text ?? "");
-        filterRow.Children.Add(_assetSearchBox);
-        Grid.SetColumn(all, 1); filterRow.Children.Add(all);
-        DockPanel.SetDock(filterRow, Dock.Top); listPanel.Children.Add(filterRow);
+        Grid.SetColumn(all, 1); filterHeader.Children.Add(all);
+        DockPanel.SetDock(filterHeader, Dock.Top); listPanel.Children.Add(filterHeader);
+        var search = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 7) };
+        search.Children.Add(new TextBlock { Text = "⌕", FontSize = 20, Foreground = Brush("#8392a8"), VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(_assetSearchBox, 1); search.Children.Add(_assetSearchBox);
+        DockPanel.SetDock(search, Dock.Top); listPanel.Children.Add(search);
         listPanel.Children.Add(CreatePagedList(AssetPage.Assets, _assets));
-        var listBorder = Card(); listBorder.Child = listPanel; Grid.SetColumn(listBorder, 0); grid.Children.Add(listBorder);
+        Grid.SetColumn(listPanel, 0); grid.Children.Add(listPanel);
 
-        var inspector = Card();
+        var inspector = new Border { BorderBrush = Brush("#283342"), BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(15, 0, 0, 0) };
         var detailPanel = new DockPanel { LastChildFill = true };
-        var meta = new StackPanel { Spacing = 7, Margin = new Thickness(0, 0, 0, 9) };
+        var meta = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
         meta.Children.Add(_detailTitle); meta.Children.Add(_detailMeta); meta.Children.Add(_detailHint);
         DockPanel.SetDock(meta, Dock.Top); detailPanel.Children.Add(meta);
         DockPanel.SetDock(_detailImage, Dock.Top); detailPanel.Children.Add(_detailImage);
@@ -228,11 +245,11 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     Control BuildHierarchyPage()
     {
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8 };
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 2) };
         var hint = new TextBlock
         {
-            Text = "Expand a file to browse Unity objects. Change badges mark added, modified, and removed objects.",
-            FontSize = 10, Foreground = Brush("#8491a5"), VerticalAlignment = VerticalAlignment.Center,
+            Text = "Expand folders and Unity files to inspect objects and see what changed.",
+            FontSize = 12, Foreground = Brush("#aab5c5"), VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
         var collapse = Button("Collapse tree", "toolbar");
@@ -256,7 +273,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     Control BuildUnityInspector()
     {
         _unityInspector.RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,1.2*");
-        _unityInspector.RowSpacing = 5;
+        _unityInspector.RowSpacing = 7;
 
         var objectHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 5 };
         objectHeader.Children.Add(_unityObjectCount);
@@ -272,15 +289,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
         };
-        var objectBorder = new Border
-        {
-            Background = Brush("#10161f"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5), Padding = new Thickness(5), Child = objectScroll,
-        };
-        Grid.SetRow(objectBorder, 1); _unityInspector.Children.Add(objectBorder);
+        Grid.SetRow(objectScroll, 1); _unityInspector.Children.Add(objectScroll);
 
         Grid.SetRow(_unitySelectedObject, 2); _unityInspector.Children.Add(_unitySelectedObject);
-        var dataLabel = new TextBlock { Text = "Parsed object data", FontSize = 11, FontWeight = FontWeight.SemiBold };
+        var dataLabel = new TextBlock { Text = "PARSED OBJECT DATA", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brush("#8491a5") };
         Grid.SetRow(dataLabel, 3); _unityInspector.Children.Add(dataLabel);
         var dataScroll = new ScrollViewer
         {
@@ -290,8 +302,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         };
         var dataBorder = new Border
         {
-            Background = Brush("#10161f"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5), Padding = new Thickness(7), Child = dataScroll,
+            Background = Brush("#0d1219"), BorderBrush = Brush("#263140"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4), Padding = new Thickness(9), Child = dataScroll,
         };
         Grid.SetRow(dataBorder, 4); _unityInspector.Children.Add(dataBorder);
         _unityInspector.IsVisible = false;
@@ -331,6 +343,12 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     void AddTab(Panel strip, AssetPage page, string label)
     {
         var button = Button(label, "toolbar");
+        button.Padding = new Thickness(12, 8);
+        button.CornerRadius = new CornerRadius(0);
+        button.BorderThickness = new Thickness(0, 0, 0, 2);
+        button.BorderBrush = Brushes.Transparent;
+        button.Background = Brushes.Transparent;
+        button.MinHeight = 38;
         button.Click += (_, _) => ShowPage(page);
         _tabButtons[page] = button;
         strip.Children.Add(button);
@@ -342,8 +360,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         foreach (var (key, control) in _pages) control.IsVisible = key == page;
         foreach (var (key, button) in _tabButtons)
         {
-            button.Background = key == page ? Brush("#263746") : Brush("#151b25");
-            button.Foreground = key == page ? Brush("#72dcd0") : Brush("#c4cedb");
+            var selected = key == page;
+            button.Background = selected ? Brush("#171f2a") : Brushes.Transparent;
+            button.BorderBrush = selected ? Brush("#a37bd1") : Brushes.Transparent;
+            button.Foreground = selected ? Brush("#72dcd0") : Brush("#aab5c5");
         }
         _heading.Text = page switch
         {
@@ -510,15 +530,18 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     Control CreateAssetRow(InventoryRow row)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("20,*,Auto"), ColumnSpacing = 9 };
+        var icon = new TextBlock { Text = "▤", FontSize = 15, Foreground = Brush("#8291a7"), VerticalAlignment = VerticalAlignment.Center };
+        grid.Children.Add(icon);
         var stack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(new TextBlock { Text = row.RelativePath, FontSize = 13, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
-        stack.Children.Add(new TextBlock { Text = $"{row.ExtensionLabel} · {FormatSize(row.Size)}", FontSize = 10, Foreground = Brush("#99a8bd") });
-        grid.Children.Add(stack);
-        var hash = new TextBlock { Text = row.Sha256[..Math.Min(8, row.Sha256.Length)], FontSize = 10, Foreground = Brush("#7d8da3"), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(hash, 1);
-        grid.Children.Add(hash);
+        stack.Children.Add(new TextBlock { Text = row.ExtensionLabel, FontSize = 10, Foreground = Brush("#95a3b7"), TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(stack, 1); grid.Children.Add(stack);
+        var size = new TextBlock { Text = FormatSize(row.Size), FontSize = 11, Foreground = Brush("#aab5c5"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(size, 2); grid.Children.Add(size);
         var button = RowButton(grid, ReferenceEquals(_selectedAsset, row));
+        button.MinHeight = 52;
+        button.Padding = new Thickness(9, 7);
         _assetButtons[row.RelativePath] = button;
         button.Click += async (_, _) =>
         {
@@ -526,8 +549,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             foreach (var (path, assetButton) in _assetButtons)
             {
                 var selected = string.Equals(path, row.RelativePath, StringComparison.OrdinalIgnoreCase);
-                assetButton.Background = Brush(selected ? "#203442" : "#171f2a");
-                assetButton.BorderBrush = Brush(selected ? "#4faaa9" : "#293444");
+                assetButton.Background = Brush(selected ? "#1c2b38" : "Transparent");
+                assetButton.BorderBrush = Brush("#263140");
             }
             await ShowPreviewAsync(row);
         };
@@ -537,12 +560,11 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     Control CreateHierarchyRow(HierarchyRow row)
     {
         var outer = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 4, Margin = new Thickness(row.Depth * 12, 0, 0, 0) };
-        var expander = Button(row.HasChildren ? (_expandedHierarchyNodes.Contains(row.NodeId) ? "▾" : "▸") : "", "toolbar");
-        expander.Width = 25;
-        expander.Height = 29;
+        var expander = new Button { Content = row.HasChildren ? (_expandedHierarchyNodes.Contains(row.NodeId) ? "▾" : "▸") : "", Width = 22, Height = 29 };
         expander.Padding = new Thickness(0);
         expander.Background = Brushes.Transparent;
         expander.BorderThickness = new Thickness(0);
+        expander.CornerRadius = new CornerRadius(0);
         expander.Foreground = Brush(row.IsFolder ? "#72dcd0" : "#8a98ab");
         expander.IsEnabled = row.HasChildren;
         expander.Click += (_, _) => ToggleHierarchyNode(row);
@@ -738,8 +760,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         Grid.SetColumn(captured, 3); grid.Children.Add(captured);
         return new Border
         {
-            Background = Brush("#171f2a"), BorderBrush = Brush("#293444"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10), MinHeight = 54, Child = grid,
+            Background = Brushes.Transparent, BorderBrush = Brush("#263140"), BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(8, 9), MinHeight = 52, Child = grid,
         };
     }
 
@@ -748,12 +770,12 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         Content = content,
         Classes = { "assetRow" },
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        Padding = new Thickness(12, 10),
-        MinHeight = 54,
-        Background = Brush(selected ? "#203442" : "#171f2a"),
-        BorderBrush = Brush(selected ? "#4faaa9" : "#293444"),
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(9, 7),
+        MinHeight = 48,
+        Background = Brush(selected ? "#1c2b38" : "Transparent"),
+        BorderBrush = Brush("#263140"),
+        BorderThickness = new Thickness(0, 0, 0, 1),
+        CornerRadius = new CornerRadius(0),
     };
 
     async Task SelectHierarchyRow(HierarchyRow row)
@@ -774,8 +796,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             _selectedAsset = selected;
             if (_assetButtons.TryGetValue(selected.RelativePath, out var button))
             {
-                button.Background = Brush("#203442");
-                button.BorderBrush = Brush("#4faaa9");
+                button.Background = Brush("#1c2b38");
+                button.BorderBrush = Brush("#263140");
             }
             await ShowPreviewAsync(selected);
             if (!string.IsNullOrWhiteSpace(row.ChangeSummary)) _detailHint.Text = $"{row.ChangeSummary}: {row.ChangeDetail}";
@@ -947,8 +969,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             {
                 if (_assetButtons.TryGetValue(_selectedAsset.RelativePath, out var button))
                 {
-                    button.Background = Brush("#203442");
-                    button.BorderBrush = Brush("#4faaa9");
+                    button.Background = Brush("#1c2b38");
+                    button.BorderBrush = Brush("#263140");
                 }
                 _ = ShowPreviewAsync(_selectedAsset);
             }
@@ -1459,16 +1481,21 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     Control CreateUnityObjectRow(UnityAssetObjectSummary row)
     {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("20,*,Auto"), ColumnSpacing = 8 };
+        var icon = new TextBlock { Text = "◦", FontSize = 18, Foreground = Brush("#9b7acb"), VerticalAlignment = VerticalAlignment.Center };
+        grid.Children.Add(icon);
         var stack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        stack.Children.Add(new TextBlock { Text = row.Name, FontSize = 11, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
+        stack.Children.Add(new TextBlock { Text = row.Name, FontSize = 12, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
         stack.Children.Add(new TextBlock
         {
-            Text = $"{row.ClassName} · Path ID {row.PathId} · {FormatSize(row.Size)}",
-            FontSize = 9, Foreground = Brush("#8491a5"), TextTrimming = TextTrimming.CharacterEllipsis,
+            Text = $"{row.ClassName} · Path ID {row.PathId}",
+            FontSize = 10, Foreground = Brush("#95a3b7"), TextTrimming = TextTrimming.CharacterEllipsis,
         });
-        var button = RowButton(stack, _selectedUnityObject?.Key == row.Key);
-        button.MinHeight = 44;
-        button.Padding = new Thickness(8, 6);
+        Grid.SetColumn(stack, 1); grid.Children.Add(stack);
+        var size = new TextBlock { Text = FormatSize(row.Size), FontSize = 10, Foreground = Brush("#8291a5"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(size, 2); grid.Children.Add(size);
+        var button = RowButton(grid, _selectedUnityObject?.Key == row.Key);
+        button.MinHeight = 46;
         button.Click += async (_, _) => await ShowUnityObjectAsync(row);
         return button;
     }
@@ -1555,7 +1582,6 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         _ => $"{size:N0} B",
     };
 
-    static Border Card() => new() { Background = Brush("#141a24"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12) };
     static Button Button(string label, string cssClass) { var b = new Button { Content = label }; b.Classes.Add(cssClass); return b; }
     static IBrush Brush(string value) => new SolidColorBrush(Color.Parse(value));
 

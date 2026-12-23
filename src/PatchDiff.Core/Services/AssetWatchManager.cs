@@ -426,14 +426,124 @@ public sealed class AssetWatchManager : IDisposable
     public static string ExportHtml(AssetFolderWatch folder, string outputPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-        var sb = new StringBuilder("<!doctype html><html><head><meta charset=\"utf-8\"><title>Asset changes</title><style>body{font:14px Segoe UI,Arial;margin:28px;background:#10151d;color:#e8edf5}h1{font-size:24px}p{color:#9ba9bc}table{border-collapse:collapse;width:100%;margin-top:20px}th,td{text-align:left;padding:9px;border-bottom:1px solid #2a3442}th{color:#72dcd0}code{font-family:Consolas,monospace}</style></head><body>");
-        sb.Append("<h1>Asset change history</h1><p>").Append(Escape(folder.Path)).Append("</p><table><tr><th>Time</th><th>Change</th><th>File</th><th>Size</th><th>SHA-256</th></tr>");
-        foreach (var item in SnapshotChanges(folder).OrderBy(c => c.When))
-            sb.Append("<tr><td>").Append(Escape(item.When.ToString("yyyy-MM-dd HH:mm:ss"))).Append("</td><td>").Append(Escape(item.Kind)).Append("</td><td><code>").Append(Escape(item.RelativePath)).Append("</code></td><td>").Append(item.Size.ToString("N0")).Append("</td><td><code>").Append(Escape(item.Sha256)).Append("</code></td></tr>");
-        sb.Append("</table></body></html>");
+        var changes = SnapshotChanges(folder);
+        var files = SnapshotFiles(folder);
+        var root = new HtmlTreeNode("");
+        HtmlTreeNode GetNode(string relativePath)
+        {
+            var node = root;
+            foreach (var part in relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!node.Children.TryGetValue(part, out var next))
+                {
+                    next = new HtmlTreeNode(part) { Parent = node };
+                    node.Children.Add(part, next);
+                }
+                node = next;
+            }
+            return node;
+        }
+
+        foreach (var (path, state) in files)
+            GetNode(path).State = state;
+        foreach (var change in changes)
+            GetNode(change.RelativePath).Changes.Add(change);
+
+        var sb = new StringBuilder("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Asset changes</title><style>");
+        sb.Append("""
+            *{box-sizing:border-box}body{margin:0;background:#0e1219;color:#e8edf5;font:14px 'Segoe UI',Ubuntu,Cantarell,'DejaVu Sans',Arial,sans-serif}
+            header{background:#10161f;border-bottom:1px solid #283142;padding:19px 24px}main{max-width:1440px;margin:0 auto;padding:18px 24px}
+            h1{font-size:23px;margin:0;font-weight:650}header p{font-size:12px;color:#aab5c5;margin:7px 0 0;overflow-wrap:anywhere}
+            .summary{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}.chip{padding:5px 10px;border-radius:6px;font-size:11px;font-weight:650;background:#1b2330;color:#b9c4d4}
+            .chip.added,.badge.added{background:#1e392c;color:#8fe0a0}.chip.modified,.badge.modified{background:#3a2f1e;color:#ffe0a0}.chip.deleted,.badge.deleted{background:#3a1e24;color:#ffadb3}
+            .toolbar{display:flex;gap:8px;align-items:center;margin:0 0 12px}.toolbar button,.filter{font:12px 'Segoe UI',sans-serif;border:1px solid #303a4b;border-radius:6px;background:#1b2330;color:#dce4ef;padding:8px 11px}
+            .toolbar button{cursor:pointer}.toolbar button:hover{background:#293443}.filter{margin-left:auto;min-width:230px;background:#0f141d}
+            .tree{border-top:1px solid #263140}.node{border-bottom:1px solid #263140}.node summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:42px;padding:7px 9px;cursor:pointer;user-select:none}
+            .node summary::-webkit-details-marker{display:none}.node summary:hover{background:#171f2a}.arrow{color:#8491a5;display:inline-block;width:12px;transition:transform .12s}.node[open]>summary .arrow{transform:rotate(90deg)}
+            .kind{font-size:9px;letter-spacing:.05em;font-weight:700;color:#8e9bb0;min-width:42px}.folder>.node-summary .kind{color:#72dcd0}.name{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.meta{font-size:11px;color:#8795a9;margin-left:auto;white-space:nowrap}.badge{font-size:10px;font-weight:650;border-radius:9px;padding:3px 8px;background:#202a38;color:#aab5c5;white-space:nowrap}
+            .children{margin-left:18px;border-left:1px solid #2b3543}.file-events{padding:0 12px 10px 35px}.event{display:grid;grid-template-columns:150px 92px 100px minmax(100px,1fr);gap:10px;padding:7px 0;border-top:1px solid #202936;font-size:11px;color:#aab5c5}.event code{font:10px Consolas,'DejaVu Sans Mono',monospace;color:#8998ad;overflow-wrap:anywhere}.event .event-kind{font-weight:700}.event-kind.added{color:#8fe0a0}.event-kind.modified{color:#ffe0a0}.event-kind.deleted{color:#ffadb3}.empty{padding:10px 0;color:#8491a5;font-size:12px}
+            @media(max-width:700px){header{padding:15px}main{padding:13px}.filter{min-width:0;width:100%;margin:0}.toolbar{flex-wrap:wrap}.event{grid-template-columns:1fr 1fr}.event code{grid-column:1/-1}.meta{white-space:normal}}
+            """);
+        sb.Append("</style></head><body><header><h1>Asset change history</h1><p>").Append(Escape(folder.Path)).Append("</p></header><main>");
+        sb.Append("<section class=\"summary\"><span class=\"chip\">").Append(files.Length.ToString("N0")).Append(" files</span>");
+        sb.Append("<span class=\"chip added\">").Append(changes.Count(change => IsChangeKind(change.Kind, "Added"))).Append(" added</span>");
+        sb.Append("<span class=\"chip modified\">").Append(changes.Count(change => IsChangeKind(change.Kind, "Modified"))).Append(" modified</span>");
+        sb.Append("<span class=\"chip deleted\">").Append(changes.Count(change => IsChangeKind(change.Kind, "Deleted"))).Append(" removed</span>");
+        sb.Append("<span class=\"chip\">").Append(changes.Length.ToString("N0")).Append(" recent changes</span></section>");
+        sb.Append("<div class=\"toolbar\"><button type=\"button\" onclick=\"setExpanded(true)\">Expand all</button><button type=\"button\" onclick=\"setExpanded(false)\">Collapse all</button><input class=\"filter\" type=\"search\" placeholder=\"Search folders and files…\" oninput=\"filterTree(this.value)\"></div><section class=\"tree\">");
+        foreach (var child in root.Children.Values.OrderBy(node => node.Name, StringComparer.OrdinalIgnoreCase))
+            AppendTreeNode(sb, child, root);
+        if (root.Children.Count == 0) sb.Append("<div class=\"empty\">No files or recorded changes.</div>");
+        sb.Append("</section></main><script>function setExpanded(value){document.querySelectorAll('.node').forEach(node=>node.open=value)}function filterTree(value){const q=value.trim().toLowerCase();const nodes=[...document.querySelectorAll('.node')];for(let i=nodes.length-1;i>=0;i--){const node=nodes[i];const own=node.dataset.search.includes(q);const child=[...node.querySelectorAll(':scope > .children > .node')].some(item=>!item.hidden);node.hidden=!!q&&!own&&!child;if(q&&!node.hidden)node.open=true;}}</script></body></html>");
         File.WriteAllText(outputPath, sb.ToString(), Encoding.UTF8);
         return outputPath;
     }
+
+    static void AppendTreeNode(StringBuilder sb, HtmlTreeNode node, HtmlTreeNode root)
+    {
+        var isFolder = node.Children.Count > 0;
+        var events = node.Changes.OrderByDescending(change => change.When).ToArray();
+        var latest = events.FirstOrDefault();
+        var kind = latest?.Kind ?? (node.State is null ? "Removed" : "Current");
+        var cssKind = ChangeCssKind(kind);
+        var path = BuildRelativePath(node, root);
+        var searchText = Escape($"{path} {kind}");
+        var itemCount = isFolder ? CountFiles(node) : 0;
+        sb.Append("<details class=\"node ").Append(isFolder ? "folder" : "file").Append("\" data-search=\"").Append(searchText).Append("\"><summary class=\"node-summary\"><span class=\"arrow\">›</span><span class=\"kind\">").Append(isFolder ? "FOLDER" : "FILE").Append("</span><span class=\"name\">").Append(Escape(node.Name)).Append("</span>");
+        if (isFolder)
+        {
+            AppendChangeCount(sb, node, "Added", "+", "added");
+            AppendChangeCount(sb, node, "Modified", "~", "modified");
+            AppendChangeCount(sb, node, "Deleted", "−", "deleted");
+            sb.Append("<span class=\"meta\">").Append(itemCount.ToString("N0")).Append(itemCount == 1 ? " item" : " items").Append("</span>");
+            sb.Append("</summary><div class=\"children\">");
+            foreach (var child in node.Children.Values.OrderBy(child => child.Children.Count == 0 ? 1 : 0).ThenBy(child => child.Name, StringComparer.OrdinalIgnoreCase))
+                AppendTreeNode(sb, child, root);
+            sb.Append("</div></details>");
+            return;
+        }
+
+        sb.Append("<span class=\"badge ").Append(cssKind).Append("\">").Append(Escape(kind)).Append("</span>");
+        sb.Append("<span class=\"meta\">").Append(node.State is null ? "not in current folder" : FormatSize(node.State.Size)).Append("</span></summary>");
+        if (events.Length == 0) sb.Append("<div class=\"file-events empty\">No recorded changes for this file.</div>");
+        else
+        {
+            sb.Append("<div class=\"file-events\">");
+            foreach (var change in events)
+            {
+                var eventKind = ChangeCssKind(change.Kind);
+                sb.Append("<div class=\"event\"><span>").Append(Escape(change.When.ToString("yyyy-MM-dd HH:mm:ss"))).Append("</span><span class=\"event-kind ").Append(eventKind).Append("\">").Append(Escape(change.Kind)).Append("</span><span>").Append(change.Size.ToString("N0")).Append(" bytes</span><code>").Append(Escape(change.Sha256)).Append("</code></div>");
+            }
+            sb.Append("</div>");
+        }
+        sb.Append("</details>");
+    }
+
+    static string BuildRelativePath(HtmlTreeNode node, HtmlTreeNode root)
+    {
+        var parts = new Stack<string>();
+        for (var current = node; current != root; current = current.Parent!) parts.Push(current.Name);
+        return string.Join('/', parts);
+    }
+
+    static int CountFiles(HtmlTreeNode node) => node.Children.Values.Sum(child => child.Children.Count == 0 ? 1 : CountFiles(child));
+    static void AppendChangeCount(StringBuilder sb, HtmlTreeNode node, string kind, string prefix, string cssKind)
+    {
+        var count = node.Changes.Count(change => IsChangeKind(change.Kind, kind)) + node.Children.Values.Sum(child => CountChanges(child, kind));
+        if (count > 0) sb.Append("<span class=\"badge ").Append(cssKind).Append("\">").Append(prefix).Append(count.ToString("N0")).Append("</span>");
+    }
+    static int CountChanges(HtmlTreeNode node, string kind) => node.Changes.Count(change => IsChangeKind(change.Kind, kind)) + node.Children.Values.Sum(child => CountChanges(child, kind));
+    static string ChangeCssKind(string kind) => kind.Equals("Added", StringComparison.OrdinalIgnoreCase) ? "added"
+        : kind.Equals("Modified", StringComparison.OrdinalIgnoreCase) ? "modified"
+        : kind.Equals("Deleted", StringComparison.OrdinalIgnoreCase) ? "deleted" : "";
+    static bool IsChangeKind(string kind, string expected) => kind.Equals(expected, StringComparison.OrdinalIgnoreCase);
+    static string FormatSize(long size) => size switch
+    {
+        >= 1_073_741_824 => $"{size / 1_073_741_824.0:N1} GB",
+        >= 1_048_576 => $"{size / 1_048_576.0:N1} MB",
+        >= 1024 => $"{size / 1024.0:N1} KB",
+        _ => $"{size:N0} B",
+    };
 
     public static AssetChange[] SnapshotChanges(AssetFolderWatch folder)
     {
@@ -453,6 +563,16 @@ public sealed class AssetWatchManager : IDisposable
     static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
     static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
+
+    sealed class HtmlTreeNode(string name)
+    {
+        public string Name { get; } = name;
+        public HtmlTreeNode? Parent { get; init; }
+        public Dictionary<string, HtmlTreeNode> Children { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public AssetFileState? State { get; set; }
+        public List<AssetChange> Changes { get; } = new();
+    }
+
     static IEnumerable<string> EnumerateFiles(string root, Action<int, int> progress)
     {
         var pending = new Stack<string>(); pending.Push(root);
