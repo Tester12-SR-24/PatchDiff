@@ -14,22 +14,24 @@ public sealed class AssetWatchManager : IDisposable
     public static readonly AssetWatchManager Instance = new();
     public ObservableCollection<AssetFolderWatch> Watched { get; } = new();
     public event Action<AssetFolderWatch, int>? ChangesRecorded;
+    public event Action<AssetFolderWatch>? InventoryUpdated;
     public event Action<AssetFolderWatch, int, int, string, bool>? ScanProgressChanged;
     public event Action<string>? Logged;
 
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     const int MaxRecordedChanges = 1000;
     static string StoreRoot => Path.Combine(SnapshotStore.DataRoot, "AssetHistory");
-    readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, System.Timers.Timer> _debounce = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, System.Timers.Timer> _debounce = new(StringComparer.OrdinalIgnoreCase);
     readonly SemaphoreSlim _gate = new(1, 1);
     readonly ConcurrentDictionary<string, byte> _scanQueued = new(StringComparer.OrdinalIgnoreCase);
+    readonly object _watchedSync = new();
     readonly System.Timers.Timer _poll = new(10000) { AutoReset = true };
-    bool _disposed;
+    volatile bool _disposed;
 
     AssetWatchManager()
     {
-        _poll.Elapsed += (_, _) => { foreach (var folder in Watched.ToArray()) ScheduleScan(folder); };
+        _poll.Elapsed += (_, _) => { foreach (var folder in SnapshotWatched()) ScheduleScan(folder); };
         _poll.Start();
     }
 
@@ -47,7 +49,7 @@ public sealed class AssetWatchManager : IDisposable
     public void Add(string path)
     {
         var full = Path.GetFullPath(path);
-        if (!Directory.Exists(full) || Watched.Any(w => Same(w.Path, full))) return;
+        if (!Directory.Exists(full) || SnapshotWatched().Any(w => Same(w.Path, full))) return;
         var loaded = Load(full) ?? new AssetFolderWatch { Path = full };
         Attach(loaded);
         ScheduleScan(loaded, initial: !loaded.BaselineCaptured);
@@ -55,9 +57,14 @@ public sealed class AssetWatchManager : IDisposable
 
     public void Remove(AssetFolderWatch folder)
     {
-        if (_watchers.Remove(folder.Path, out var watcher)) watcher.Dispose();
-        if (_debounce.Remove(folder.Path, out var timer)) timer.Dispose();
-        Watched.Remove(folder);
+        if (_watchers.TryRemove(folder.Path, out var watcher)) watcher.Dispose();
+        if (_debounce.TryRemove(folder.Path, out var timer)) timer.Dispose();
+        lock (_watchedSync) Watched.Remove(folder);
+    }
+
+    public AssetFolderWatch[] SnapshotWatched()
+    {
+        lock (_watchedSync) return Watched.ToArray();
     }
 
     public void Recheck(AssetFolderWatch folder) => ScheduleScan(folder);
@@ -77,8 +84,11 @@ public sealed class AssetWatchManager : IDisposable
 
     void Attach(AssetFolderWatch folder)
     {
-        if (Watched.Any(w => Same(w.Path, folder.Path))) return;
-        Watched.Add(folder);
+        lock (_watchedSync)
+        {
+            if (Watched.Any(w => Same(w.Path, folder.Path))) return;
+            Watched.Add(folder);
+        }
         try
         {
             var watcher = new FileSystemWatcher(folder.Path)
@@ -111,7 +121,7 @@ public sealed class AssetWatchManager : IDisposable
 
     void Scan(AssetFolderWatch folder, bool initial = false)
     {
-        if (_disposed || !Watched.Contains(folder) || !Directory.Exists(folder.Path)) return;
+        if (_disposed || !IsWatched(folder) || !Directory.Exists(folder.Path)) return;
         _gate.Wait();
         try
         {
@@ -132,6 +142,7 @@ public sealed class AssetWatchManager : IDisposable
                 }
             }))
             {
+                if (_disposed || !IsWatched(folder)) return;
                 try
                 {
                     var info = new FileInfo(file);
@@ -195,11 +206,18 @@ public sealed class AssetWatchManager : IDisposable
             }
             if (events.Count > 0)
                 ChangesRecorded?.Invoke(folder, events.Count);
+            if (initial || events.Count > 0)
+                InventoryUpdated?.Invoke(folder);
             ScanProgressChanged?.Invoke(folder, done, done,
                 $"Scan complete · {done:N0} files · {visitedDirectories:N0} folders", true);
         }
         catch (Exception ex) { Logged?.Invoke($"Asset scan failed for {folder.Path}: {ex.Message}"); }
         finally { _gate.Release(); }
+    }
+
+    bool IsWatched(AssetFolderWatch folder)
+    {
+        lock (_watchedSync) return Watched.Contains(folder);
     }
 
     AssetChange Capture(AssetFolderWatch folder, string relative, string kind, AssetFileState state)
@@ -232,6 +250,12 @@ public sealed class AssetWatchManager : IDisposable
     public static AssetChange[] SnapshotChanges(AssetFolderWatch folder)
     {
         lock (folder.SyncRoot) return folder.Changes.ToArray();
+    }
+
+    public static KeyValuePair<string, AssetFileState>[] SnapshotFiles(AssetFolderWatch folder)
+    {
+        var files = folder.Files;
+        return files.ToArray();
     }
 
     public static int ChangeCount(AssetFolderWatch folder)

@@ -1546,7 +1546,7 @@ public partial class MainWindow : Window
         if (!_ready)
             return; // startup restore in progress — never overwrite persisted state with a half-built window
         _settings.Watched = _mgr.Watched.Select(w => w.Path).ToList();
-        _settings.AssetFolders = _assetMgr.Watched.Select(w => w.Path).ToList();
+        _settings.AssetFolders = _assetMgr.SnapshotWatched().Select(w => w.Path).ToList();
         SettingsFile.Save(_settings);
         SaveUiState();
     }
