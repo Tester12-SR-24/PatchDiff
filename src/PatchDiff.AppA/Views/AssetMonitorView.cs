@@ -18,6 +18,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 {
     const int PageSize = 40;
     readonly AssetWatchManager _manager = AssetWatchManager.Instance;
+    readonly UnityAssetPreviewService _unityPreview = new();
     readonly ListBox _folders = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     readonly StackPanel _assets = new() { Spacing = 4 };
     readonly StackPanel _history = new() { Spacing = 4 };
@@ -32,6 +33,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     readonly Dictionary<AssetPage, Button> _nextButtons = new();
     readonly Dictionary<AssetPage, Button> _tabButtons = new();
     readonly Dictionary<string, Button> _assetButtons = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, UnityAssetPreviewSnapshot> _unityCatalogByFile = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _expandedHierarchyNodes = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, Dictionary<string, UnityObjectChange>> _unityObjectChangesByFile = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> _unityObjectChangeNotes = new(StringComparer.OrdinalIgnoreCase);
     readonly TextBlock _heading = new() { Text = "Asset list", FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _summary = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _progressText = new() { FontSize = 10, Foreground = Brush("#8290a5") };
@@ -40,19 +45,41 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     readonly TextBlock _detailMeta = new() { FontSize = 10, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _detailHint = new() { FontSize = 10, Foreground = Brush("#e5b567"), TextWrapping = TextWrapping.Wrap };
     readonly TextBox _detailText = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, FontFamily = new FontFamily("Consolas, DejaVu Sans Mono, monospace"), FontSize = 10, Background = Brush("#10161f"), BorderThickness = new Thickness(0), MinHeight = 90 };
+    readonly TextBox _assetSearchBox = new() { Watermark = "Search files and Unity objects…", Height = 36, Padding = new Thickness(10, 7), VerticalContentAlignment = VerticalAlignment.Center };
+    readonly ScrollViewer _detailTextScroll = new() { VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
     readonly Image _detailImage = new() { Stretch = Stretch.Uniform, MaxHeight = 310, IsVisible = false };
+    readonly StackPanel _unityObjects = new() { Spacing = 3 };
+    readonly TextBlock _unityObjectPageLabel = new() { FontSize = 10, Foreground = Brush("#8491a5"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    readonly Button _unityObjectsPrevious = Button("‹", "toolbar");
+    readonly Button _unityObjectsNext = Button("›", "toolbar");
+    readonly TextBlock _unityObjectCount = new() { FontSize = 11, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock _unitySelectedObject = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBox _unityObjectData = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, FontFamily = new FontFamily("Consolas, DejaVu Sans Mono, monospace"), FontSize = 10, Background = Brush("#10161f"), BorderThickness = new Thickness(0), MinHeight = 80 };
+    readonly Grid _unityInspector = new();
     AssetFolderWatch? _selectedFolder;
     List<InventoryRow> _inventory = new();
     List<HierarchyRow> _hierarchyRows = new();
+    HierarchyRow[] _hierarchyRoots = Array.Empty<HierarchyRow>();
+    Dictionary<string, HierarchyRow[]> _hierarchyChildrenByParent = new(StringComparer.OrdinalIgnoreCase);
+    int _hierarchyVisibleCount = -1;
     List<ClassRow> _classRows = new();
     string? _folderFilter;
     string? _classFilter;
     string? _exactAssetPath;
+    string _assetSearch = "";
+    HashSet<string>? _assetSearchResults;
+    CancellationTokenSource? _assetSearchCancellation;
     AssetPage _selectedPage;
     InventoryRow? _selectedAsset;
+    UnityAssetPreviewSnapshot? _unitySnapshot;
+    UnityAssetObjectSummary? _selectedUnityObject;
+    int _unityObjectPage;
+    int _unityDataRequest;
     Bitmap? _previewBitmap;
     int _previewRequest;
     int _inventoryRequest;
+    int _assetSearchRequest;
+    CancellationTokenSource? _unityIndexCancellation;
     bool _disposed;
     NotifyCollectionChangedEventHandler? _watchedChanged;
     Action<AssetFolderWatch, int>? _changesRecorded;
@@ -65,7 +92,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         var title = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, 14) };
         title.Children.Add(new TextBlock { Text = "ASSET MONITOR", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brush("#72dcd0") });
         title.Children.Add(new TextBlock { Text = "Browse tracked files and changes", FontSize = 23, FontWeight = FontWeight.SemiBold });
-        title.Children.Add(new TextBlock { Text = "Inspect common image and text files, browse the folder hierarchy, and group files by type.", FontSize = 12, Foreground = Brush("#9aa8bb"), TextWrapping = TextWrapping.Wrap });
+        title.Children.Add(new TextBlock { Text = "Index Unity files, inspect embedded objects, browse folders, and track file changes.", FontSize = 12, Foreground = Brush("#9aa8bb"), TextWrapping = TextWrapping.Wrap });
         Grid.SetRow(title, 0); root.Children.Add(title);
 
         var body = new Grid { ColumnDefinitions = new ColumnDefinitions("300,*"), ColumnSpacing = 12 };
@@ -108,7 +135,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         DockPanel.SetDock(tabStrip, Dock.Top); rightStack.Children.Add(tabStrip);
 
         AddPagedPage(AssetPage.Assets, BuildAssetPage());
-        AddPagedPage(AssetPage.Hierarchy, _hierarchy);
+        AddPagedPage(AssetPage.Hierarchy, BuildHierarchyPage());
         AddPagedPage(AssetPage.Classes, _classes);
         AddPagedPage(AssetPage.Changes, _history);
         rightStack.Children.Add(_pageHost); right.Child = rightStack;
@@ -117,7 +144,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
         var note = new TextBlock
         {
-            Text = "Scene Hierarchy shows the monitored folder structure. Asset Classes are grouped by filename extension. Unity .assets and bundle object decoding is not enabled yet; supported loose image and text files can be previewed.",
+            Text = "Search file paths or Unity object names in Asset List. Expand folders and Unity files in Scene Hierarchy; object badges show changes observed against the previous indexed version.",
             FontSize = 10, Foreground = Brush("#748197"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 10, 2, 0),
         };
         Grid.SetRow(note, 2); root.Children.Add(note);
@@ -168,10 +195,18 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("1.1*,0.9*"), ColumnSpacing = 9 };
         var listPanel = new DockPanel();
-        var filterRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Margin = new Thickness(0, 0, 0, 6) };
+        var filterRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 7, Margin = new Thickness(0, 0, 0, 6) };
         var all = Button("All assets", "toolbar");
-        all.Click += (_, _) => { _folderFilter = null; _classFilter = null; _exactAssetPath = null; _selectedAsset = null; ClearPreview(); _pageNumbers[AssetPage.Assets] = 0; RefreshPage(AssetPage.Assets); };
-        filterRow.Children.Add(all); DockPanel.SetDock(filterRow, Dock.Top); listPanel.Children.Add(filterRow);
+        all.Click += (_, _) =>
+        {
+            _folderFilter = null; _classFilter = null; _exactAssetPath = null; _selectedAsset = null;
+            _assetSearchBox.Text = "";
+            ClearPreview(); _pageNumbers[AssetPage.Assets] = 0; RefreshPage(AssetPage.Assets);
+        };
+        _assetSearchBox.TextChanged += (_, _) => StartAssetSearch(_assetSearchBox.Text ?? "");
+        filterRow.Children.Add(_assetSearchBox);
+        Grid.SetColumn(all, 1); filterRow.Children.Add(all);
+        DockPanel.SetDock(filterRow, Dock.Top); listPanel.Children.Add(filterRow);
         listPanel.Children.Add(CreatePagedList(AssetPage.Assets, _assets));
         var listBorder = Card(); listBorder.Child = listPanel; Grid.SetColumn(listBorder, 0); grid.Children.Add(listBorder);
 
@@ -181,9 +216,86 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         meta.Children.Add(_detailTitle); meta.Children.Add(_detailMeta); meta.Children.Add(_detailHint);
         DockPanel.SetDock(meta, Dock.Top); detailPanel.Children.Add(meta);
         DockPanel.SetDock(_detailImage, Dock.Top); detailPanel.Children.Add(_detailImage);
-        detailPanel.Children.Add(new ScrollViewer { Content = _detailText, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
+        _detailTextScroll.Content = _detailText;
+        var previewHost = new Grid();
+        previewHost.Children.Add(_detailTextScroll);
+        previewHost.Children.Add(BuildUnityInspector());
+        detailPanel.Children.Add(previewHost);
         inspector.Child = detailPanel; Grid.SetColumn(inspector, 1); grid.Children.Add(inspector);
         return grid;
+    }
+
+    Control BuildHierarchyPage()
+    {
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8 };
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        var hint = new TextBlock
+        {
+            Text = "Expand a file to browse Unity objects. Change badges mark added, modified, and removed objects.",
+            FontSize = 10, Foreground = Brush("#8491a5"), VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var collapse = Button("Collapse tree", "toolbar");
+        collapse.Click += (_, _) =>
+        {
+            _expandedHierarchyNodes.Clear();
+            _hierarchyRows = BuildAssetHierarchy(_inventory);
+            _pageNumbers[AssetPage.Hierarchy] = 0;
+            RefreshPage(AssetPage.Hierarchy);
+        };
+        Grid.SetColumn(collapse, 1);
+        toolbar.Children.Add(hint);
+        toolbar.Children.Add(collapse);
+        grid.Children.Add(toolbar);
+        var pagedTree = CreatePagedList(AssetPage.Hierarchy, _hierarchy);
+        Grid.SetRow(pagedTree, 1);
+        grid.Children.Add(pagedTree);
+        return grid;
+    }
+
+    Control BuildUnityInspector()
+    {
+        _unityInspector.RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,1.2*");
+        _unityInspector.RowSpacing = 5;
+
+        var objectHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 5 };
+        objectHeader.Children.Add(_unityObjectCount);
+        Grid.SetColumn(_unityObjectsPrevious, 1); Grid.SetColumn(_unityObjectPageLabel, 2); Grid.SetColumn(_unityObjectsNext, 3);
+        objectHeader.Children.Add(_unityObjectsPrevious); objectHeader.Children.Add(_unityObjectPageLabel); objectHeader.Children.Add(_unityObjectsNext);
+        _unityObjectsPrevious.Click += (_, _) => MoveUnityObjectPage(-1);
+        _unityObjectsNext.Click += (_, _) => MoveUnityObjectPage(1);
+        Grid.SetRow(objectHeader, 0); _unityInspector.Children.Add(objectHeader);
+
+        var objectScroll = new ScrollViewer
+        {
+            Content = _unityObjects,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+        };
+        var objectBorder = new Border
+        {
+            Background = Brush("#10161f"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5), Padding = new Thickness(5), Child = objectScroll,
+        };
+        Grid.SetRow(objectBorder, 1); _unityInspector.Children.Add(objectBorder);
+
+        Grid.SetRow(_unitySelectedObject, 2); _unityInspector.Children.Add(_unitySelectedObject);
+        var dataLabel = new TextBlock { Text = "Parsed object data", FontSize = 11, FontWeight = FontWeight.SemiBold };
+        Grid.SetRow(dataLabel, 3); _unityInspector.Children.Add(dataLabel);
+        var dataScroll = new ScrollViewer
+        {
+            Content = _unityObjectData,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+        };
+        var dataBorder = new Border
+        {
+            Background = Brush("#10161f"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5), Padding = new Thickness(7), Child = dataScroll,
+        };
+        Grid.SetRow(dataBorder, 4); _unityInspector.Children.Add(dataBorder);
+        _unityInspector.IsVisible = false;
+        return _unityInspector;
     }
 
     Control CreatePagedList(AssetPage page, StackPanel list)
@@ -236,8 +348,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         _heading.Text = page switch
         {
             AssetPage.Assets => "Asset List",
-            AssetPage.Hierarchy => "Scene Hierarchy · folder structure",
-            AssetPage.Classes => "Asset Classes · grouped by extension",
+            AssetPage.Hierarchy => "Scene Hierarchy · Unity file explorer",
+            AssetPage.Classes => "Asset Classes · parsed Unity object types",
             _ => "Recorded changes",
         };
         _pageScrollers[page].Offset = new Vector(0, 0);
@@ -254,16 +366,30 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     void RefreshPage(AssetPage page)
     {
         if (page is not (AssetPage.Assets or AssetPage.Hierarchy or AssetPage.Classes or AssetPage.Changes)) return;
-        IEnumerable<object> rows = page switch
+        object[] pageRows;
+        int count;
+        int index;
+        if (page == AssetPage.Hierarchy)
         {
-            AssetPage.Assets => FilteredAssets().Cast<object>(),
-            AssetPage.Hierarchy => _hierarchyRows.Cast<object>(),
-            AssetPage.Classes => _classRows.Cast<object>(),
-            _ => (_selectedFolder is null ? Array.Empty<AssetChange>() : AssetWatchManager.SnapshotChanges(_selectedFolder)).Cast<object>(),
-        };
-        var snapshot = rows.ToArray();
-        var pageCount = Math.Max(1, (snapshot.Length + PageSize - 1) / PageSize);
-        var index = Math.Clamp(_pageNumbers.GetValueOrDefault(page), 0, pageCount - 1);
+            count = CountVisibleHierarchyRows();
+            var pageCount = Math.Max(1, (count + PageSize - 1) / PageSize);
+            index = Math.Clamp(_pageNumbers.GetValueOrDefault(page), 0, pageCount - 1);
+            pageRows = GetHierarchyPage(index).Cast<object>().ToArray();
+        }
+        else
+        {
+            IEnumerable<object> rows = page switch
+            {
+                AssetPage.Assets => FilteredAssets().Cast<object>(),
+                AssetPage.Classes => _classRows.Cast<object>(),
+                _ => (_selectedFolder is null ? Array.Empty<AssetChange>() : AssetWatchManager.SnapshotChanges(_selectedFolder)).Cast<object>(),
+            };
+            var snapshot = rows.ToArray();
+            count = snapshot.Length;
+            var pageCount = Math.Max(1, (count + PageSize - 1) / PageSize);
+            index = Math.Clamp(_pageNumbers.GetValueOrDefault(page), 0, pageCount - 1);
+            pageRows = snapshot.Skip(index * PageSize).Take(PageSize).ToArray();
+        }
         _pageNumbers[page] = index;
         var list = page switch
         {
@@ -274,20 +400,22 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         };
         if (page == AssetPage.Assets) _assetButtons.Clear();
         list.Children.Clear();
-        var pageRows = snapshot.Skip(index * PageSize).Take(PageSize).ToArray();
         if (pageRows.Length == 0)
             list.Children.Add(new TextBlock
             {
-                Text = page == AssetPage.Changes ? "No recorded changes yet." : "No files to show.",
+                Text = page == AssetPage.Changes ? "No recorded changes yet."
+                    : page == AssetPage.Assets && _assetSearch.Length > 0 && _assetSearchResults is null ? "Searching…"
+                    : page == AssetPage.Assets && _assetSearch.Length > 0 ? "No files or Unity objects match this search."
+                    : "No files to show.",
                 FontSize = 12, Foreground = Brush("#7f8da2"), Margin = new Thickness(12, 18),
             });
         else
             foreach (var item in pageRows) list.Children.Add(CreatePageRow(page, item));
-        var start = snapshot.Length == 0 ? 0 : index * PageSize + 1;
-        var end = Math.Min(snapshot.Length, (index + 1) * PageSize);
-        _pageLabels[page].Text = snapshot.Length == 0 ? "No items" : $"{start:N0}–{end:N0} of {snapshot.Length:N0}";
+        var start = count == 0 ? 0 : index * PageSize + 1;
+        var end = Math.Min(count, (index + 1) * PageSize);
+        _pageLabels[page].Text = count == 0 ? "No items" : $"{start:N0}–{end:N0} of {count:N0}";
         _previousButtons[page].IsEnabled = index > 0;
-        _nextButtons[page].IsEnabled = index + 1 < pageCount;
+        _nextButtons[page].IsEnabled = (index + 1) * PageSize < count;
     }
 
     Control CreatePageRow(AssetPage page, object item) => (page, item) switch
@@ -299,13 +427,82 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         _ => new Border(),
     };
 
+    void StartAssetSearch(string query)
+    {
+        _assetSearch = query.Trim();
+        var request = Interlocked.Increment(ref _assetSearchRequest);
+        _assetSearchCancellation?.Cancel();
+        if (_assetSearch.Length == 0)
+        {
+            _assetSearchResults = null;
+            _pageNumbers[AssetPage.Assets] = 0;
+            RefreshPage(AssetPage.Assets);
+            return;
+        }
+
+        var cancellation = new CancellationTokenSource();
+        _assetSearchCancellation = cancellation;
+        _assetSearchResults = null;
+        _pageNumbers[AssetPage.Assets] = 0;
+        RefreshPage(AssetPage.Assets);
+        var inventory = _inventory.ToArray();
+        var catalogs = new Dictionary<string, UnityAssetPreviewSnapshot>(_unityCatalogByFile, StringComparer.OrdinalIgnoreCase);
+        var folder = _selectedFolder;
+        var search = _assetSearch;
+        _ = Task.Run(() =>
+        {
+            var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in inventory)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                var found = row.RelativePath.Contains(search, StringComparison.OrdinalIgnoreCase);
+                if (!found && folder is not null
+                    && catalogs.TryGetValue(FullAssetPath(folder, row.RelativePath), out var snapshot))
+                {
+                    found = snapshot.Objects.Any(item =>
+                        item.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+                        || item.ClassName.Contains(search, StringComparison.OrdinalIgnoreCase));
+                }
+                if (found) matches.Add(row.RelativePath);
+            }
+            return matches;
+        }, cancellation.Token).ContinueWith(task => Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                if (_disposed || request != Volatile.Read(ref _assetSearchRequest) || !ReferenceEquals(_assetSearchCancellation, cancellation)) return;
+                if (task.Status == TaskStatus.RanToCompletion)
+                {
+                    _assetSearchResults = task.Result;
+                    RefreshPage(AssetPage.Assets);
+                }
+                else if (task.IsFaulted)
+                {
+                    _assetSearchResults = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    RefreshPage(AssetPage.Assets);
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_assetSearchCancellation, cancellation)) _assetSearchCancellation = null;
+                cancellation.Dispose();
+            }
+        }), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     IEnumerable<InventoryRow> FilteredAssets()
     {
         IEnumerable<InventoryRow> rows = _inventory;
+        if (_assetSearch.Length > 0)
+        {
+            if (_assetSearchResults is null) return Array.Empty<InventoryRow>();
+            rows = rows.Where(row => _assetSearchResults.Contains(row.RelativePath));
+        }
         if (!string.IsNullOrEmpty(_folderFilter))
             rows = rows.Where(f => f.RelativePath.StartsWith(_folderFilter, StringComparison.OrdinalIgnoreCase));
         if (_classFilter is not null)
-            rows = rows.Where(f => string.Equals(f.Extension, _classFilter, StringComparison.OrdinalIgnoreCase));
+            rows = rows.Where(f => _unityCatalogByFile.TryGetValue(FullAssetPath(_selectedFolder!, f.RelativePath), out var snapshot)
+                && snapshot.Objects.Any(item => string.Equals(item.ClassName, _classFilter, StringComparison.OrdinalIgnoreCase)));
         if (_exactAssetPath is not null)
             rows = rows.Where(f => string.Equals(f.RelativePath, _exactAssetPath, StringComparison.OrdinalIgnoreCase));
         return rows;
@@ -318,7 +515,9 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         stack.Children.Add(new TextBlock { Text = row.RelativePath, FontSize = 13, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
         stack.Children.Add(new TextBlock { Text = $"{row.ExtensionLabel} · {FormatSize(row.Size)}", FontSize = 10, Foreground = Brush("#99a8bd") });
         grid.Children.Add(stack);
-        grid.Children.Add(new TextBlock { Text = row.Sha256[..Math.Min(8, row.Sha256.Length)], FontSize = 10, Foreground = Brush("#7d8da3"), VerticalAlignment = VerticalAlignment.Center });
+        var hash = new TextBlock { Text = row.Sha256[..Math.Min(8, row.Sha256.Length)], FontSize = 10, Foreground = Brush("#7d8da3"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(hash, 1);
+        grid.Children.Add(hash);
         var button = RowButton(grid, ReferenceEquals(_selectedAsset, row));
         _assetButtons[row.RelativePath] = button;
         button.Click += async (_, _) =>
@@ -337,28 +536,184 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     Control CreateHierarchyRow(HierarchyRow row)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 9 };
-        grid.Children.Add(new TextBlock { Text = row.IsFolder ? "▸" : "•", FontSize = 14, Foreground = row.IsFolder ? Brush("#72dcd0") : Brush("#7e8da3"), VerticalAlignment = VerticalAlignment.Center });
-        var name = new TextBlock { Text = row.Name, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(row.Depth * 14, 0, 0, 0) };
-        Grid.SetColumn(name, 1); grid.Children.Add(name);
-        var count = new TextBlock { Text = row.IsFolder ? $"{row.FileCount:N0} files" : "", FontSize = 10, Foreground = Brush("#8e9db2"), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(count, 2); grid.Children.Add(count);
-        var button = RowButton(grid);
-        button.Click += (_, _) => SelectHierarchyRow(row);
-        return button;
+        var outer = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 4, Margin = new Thickness(row.Depth * 12, 0, 0, 0) };
+        var expander = Button(row.HasChildren ? (_expandedHierarchyNodes.Contains(row.NodeId) ? "▾" : "▸") : "", "toolbar");
+        expander.Width = 25;
+        expander.Height = 29;
+        expander.Padding = new Thickness(0);
+        expander.Background = Brushes.Transparent;
+        expander.BorderThickness = new Thickness(0);
+        expander.Foreground = Brush(row.IsFolder ? "#72dcd0" : "#8a98ab");
+        expander.IsEnabled = row.HasChildren;
+        expander.Click += (_, _) => ToggleHierarchyNode(row);
+        outer.Children.Add(expander);
+
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 8 };
+        var icon = new TextBlock
+        {
+            Text = row.IsFolder ? "▰" : row.UnityKey is not null ? "◦" : "▧",
+            FontSize = 12,
+            Foreground = Brush(row.IsFolder ? "#72dcd0" : row.IsRemoved ? "#f08e97" : "#7e8da3"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        content.Children.Add(icon);
+        var name = new TextBlock
+        {
+            Text = row.Name,
+            FontSize = 12,
+            FontWeight = row.IsFolder || row.UnityKey is null ? FontWeight.SemiBold : FontWeight.Medium,
+            Foreground = Brush(row.IsRemoved ? "#f08e97" : "#e8edf5"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(name, 1);
+        content.Children.Add(name);
+        var summary = new TextBlock
+        {
+            Text = row.Summary ?? (row.IsFolder ? $"{row.FileCount:N0} files" : ""),
+            FontSize = 9,
+            Foreground = Brush("#8491a5"),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(summary, 2);
+        content.Children.Add(summary);
+        if (!string.IsNullOrWhiteSpace(row.ChangeSummary))
+        {
+            var statusBrush = row.ChangeSummary.ToLowerInvariant() switch
+            {
+                "removed" => ("#3a1e1e", "#ffb0b0"),
+                "added" => ("#1e3a2a", "#8fe0a0"),
+                "modified" => ("#3a2f1e", "#ffe0a0"),
+                _ => ("#1d2531", "#93a1b5"),
+            };
+            var badge = new Border
+            {
+                Background = Brush(statusBrush.Item1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(7, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = row.ChangeSummary, FontSize = 9, FontWeight = FontWeight.SemiBold, Foreground = Brush(statusBrush.Item2) },
+            };
+            Grid.SetColumn(badge, 3);
+            content.Children.Add(badge);
+        }
+        var selected = row.UnityKey is { } selectedKey
+            ? _selectedUnityObject?.Key == selectedKey
+            : row.SourceRelativePath is { } sourcePath
+                && string.Equals(_selectedAsset?.RelativePath, sourcePath, StringComparison.OrdinalIgnoreCase);
+        var button = RowButton(content, selected);
+        button.MinHeight = 38;
+        button.Padding = new Thickness(8, 5);
+        button.Click += async (_, _) =>
+        {
+            if (row.UnityKey is not null) await SelectUnityHierarchyRow(row);
+            else if (row.IsRemoved) ShowRemovedFile(row);
+            else await SelectHierarchyRow(row);
+        };
+        Grid.SetColumn(button, 1);
+        outer.Children.Add(button);
+        return outer;
+    }
+
+    void ShowRemovedFile(HierarchyRow row)
+    {
+        ShowPage(AssetPage.Assets);
+        _detailImage.IsVisible = false;
+        _unityInspector.IsVisible = false;
+        _detailTextScroll.IsVisible = true;
+        _detailTitle.Text = $"{row.Name} · Removed";
+        _detailMeta.Text = "Unity file no longer exists in the monitored folder.";
+        _detailHint.Text = row.ChangeDetail ?? row.ChangeSummary ?? "Objects from the last indexed version are shown as removed in the hierarchy.";
+        _detailText.Text = "The source file has been removed. The tree retains its last indexed object names and change status.";
+    }
+
+    void ToggleHierarchyNode(HierarchyRow row)
+    {
+        var expanded = _expandedHierarchyNodes.Add(row.NodeId);
+        if (!expanded)
+        {
+            _expandedHierarchyNodes.Remove(row.NodeId);
+            if (!row.IsFolder && row.SourceRelativePath is not null)
+            {
+            var descendants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Collect(string parentId)
+            {
+                if (!_hierarchyChildrenByParent.TryGetValue(parentId, out var children)) return;
+                foreach (var child in children)
+                {
+                    if (!descendants.Add(child.NodeId)) continue;
+                    Collect(child.NodeId);
+                }
+            }
+            Collect(row.NodeId);
+            _hierarchyRows.RemoveAll(item => descendants.Contains(item.NodeId));
+            SetHierarchyRows(_hierarchyRows);
+            }
+        }
+        else if (!row.IsFolder && row.SourceRelativePath is not null
+            && !_hierarchyChildrenByParent.ContainsKey(row.NodeId))
+        {
+            _hierarchyRows.AddRange(BuildUnityFileChildren(row));
+            SetHierarchyRows(_hierarchyRows);
+        }
+        _hierarchyVisibleCount = -1;
+        RefreshPage(AssetPage.Hierarchy);
+    }
+
+    async Task SelectUnityHierarchyRow(HierarchyRow row)
+    {
+        if (row.UnityKey is not { } key || row.SourceRelativePath is null) return;
+        if (_selectedFolder is null) return;
+        var file = _inventory.FirstOrDefault(item => string.Equals(item.RelativePath, row.SourceRelativePath, StringComparison.OrdinalIgnoreCase));
+        if (file is null)
+        {
+            ShowPage(AssetPage.Assets);
+            _detailImage.IsVisible = false;
+            _unityInspector.IsVisible = false;
+            _detailTextScroll.IsVisible = true;
+            _detailTitle.Text = $"{row.Name} · Removed";
+            _detailMeta.Text = $"{row.UnityClassName} · Path ID {key.PathId}";
+            _detailHint.Text = row.ChangeDetail ?? "This object was present in the previous indexed file version.";
+            _detailText.Text = "The source file has been removed, so its previous object payload is no longer available.";
+            return;
+        }
+
+        _assetSearchBox.Text = "";
+        _folderFilter = null; _classFilter = null; _exactAssetPath = file.RelativePath;
+        _pageNumbers[AssetPage.Assets] = 0;
+        _selectedAsset = file;
+        ShowPage(AssetPage.Assets);
+        await ShowPreviewAsync(file);
+        if (row.IsRemoved)
+        {
+            _detailHint.Text = row.ChangeDetail ?? "Object removed from this file.";
+            _detailTextScroll.IsVisible = true;
+            _unityInspector.IsVisible = false;
+            _detailText.Text = "This object was present in the previous indexed file version and is no longer in the current file.";
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(row.ChangeSummary)) _detailHint.Text = $"{row.ChangeSummary}: {row.ChangeDetail}";
+        var objectRow = _unitySnapshot?.Objects.FirstOrDefault(item => item.Key == key);
+        if (objectRow is not null)
+        {
+            _unityObjectPage = _unitySnapshot!.Objects.ToList().FindIndex(item => item.Key == key) / PageSize;
+            RefreshUnityObjectRows();
+            await ShowUnityObjectAsync(objectRow);
+        }
     }
 
     Control CreateClassRow(ClassRow row)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 14 };
-        grid.Children.Add(new TextBlock { Text = row.ExtensionLabel, FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        var count = new TextBlock { Text = $"{row.Count:N0} files", FontSize = 11, Foreground = Brush("#a3b0c2"), VerticalAlignment = VerticalAlignment.Center };
+        grid.Children.Add(new TextBlock { Text = row.ClassName, FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var count = new TextBlock { Text = $"{row.Count:N0} objects", FontSize = 11, Foreground = Brush("#a3b0c2"), VerticalAlignment = VerticalAlignment.Center };
         var size = new TextBlock { Text = FormatSize(row.TotalSize), FontSize = 11, Foreground = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(count, 1); Grid.SetColumn(size, 2); grid.Children.Add(count); grid.Children.Add(size);
         var button = RowButton(grid);
         button.Click += (_, _) =>
         {
-            _folderFilter = null; _exactAssetPath = null; _classFilter = row.Extension; _selectedAsset = null;
+            _folderFilter = null; _exactAssetPath = null; _classFilter = row.ClassName; _selectedAsset = null;
             _pageNumbers[AssetPage.Assets] = 0; ShowPage(AssetPage.Assets);
         };
         return button;
@@ -401,8 +756,9 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         CornerRadius = new CornerRadius(6),
     };
 
-    void SelectHierarchyRow(HierarchyRow row)
+    async Task SelectHierarchyRow(HierarchyRow row)
     {
+        _assetSearchBox.Text = "";
         _classFilter = null;
         _exactAssetPath = row.IsFolder ? null : row.RelativePath;
         _folderFilter = row.IsFolder && row.RelativePath.Length > 0 ? row.RelativePath + "/" : null;
@@ -421,7 +777,8 @@ public sealed class AssetMonitorView : UserControl, IDisposable
                 button.Background = Brush("#203442");
                 button.BorderBrush = Brush("#4faaa9");
             }
-            _ = ShowPreviewAsync(selected);
+            await ShowPreviewAsync(selected);
+            if (!string.IsNullOrWhiteSpace(row.ChangeSummary)) _detailHint.Text = $"{row.ChangeSummary}: {row.ChangeDetail}";
         }
     }
 
@@ -438,12 +795,21 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     void SelectFolder(AssetFolderWatch? folder)
     {
         if (ReferenceEquals(_selectedFolder, folder)) return;
+        _unityIndexCancellation?.Cancel();
         _selectedFolder = folder;
         _progress.IsVisible = false;
         _progressText.Text = "";
         _folderFilter = null; _classFilter = null; _exactAssetPath = null;
         _selectedAsset = null;
-        _inventory.Clear(); _hierarchyRows.Clear(); _classRows.Clear();
+        _assetSearch = "";
+        _assetSearchResults = null;
+        _assetSearchBox.Text = "";
+        _unityCatalogByFile.Clear();
+        _expandedHierarchyNodes.Clear();
+        _unityObjectChangesByFile.Clear();
+        _unityObjectChangeNotes.Clear();
+        _inventory.Clear(); _classRows.Clear();
+        SetHierarchyRows(new List<HierarchyRow>());
         ClearPreview();
         _ = RefreshInventoryAsync(folder);
         _pageNumbers.Clear();
@@ -453,6 +819,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     async Task RefreshInventoryAsync(AssetFolderWatch? folder)
     {
         var request = Interlocked.Increment(ref _inventoryRequest);
+        var cancellation = new CancellationTokenSource();
+        var previousCancellation = _unityIndexCancellation;
+        _unityIndexCancellation = cancellation;
+        previousCancellation?.Cancel();
         _summary.Text = folder is null ? "Choose a folder to establish a baseline." : "Refreshing file inventory…";
         try
         {
@@ -462,23 +832,116 @@ public sealed class AssetMonitorView : UserControl, IDisposable
                 var inventory = source is null
                     ? new List<InventoryRow>()
                     : source.Select(pair => new InventoryRow(pair.Key, pair.Value)).OrderBy(row => row.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
-                var hierarchy = BuildHierarchy(inventory);
-                var classes = inventory.GroupBy(row => row.Extension, StringComparer.OrdinalIgnoreCase)
-                    .Select(group => new ClassRow(group.Key, group.Count(), group.Sum(row => row.Size)))
-                    .OrderByDescending(row => row.Count).ThenBy(row => row.Extension, StringComparer.OrdinalIgnoreCase).ToList();
-                return (inventory, hierarchy, classes);
+                return inventory;
             });
             if (_disposed || request != Volatile.Read(ref _inventoryRequest) || !ReferenceEquals(_selectedFolder, folder)) return;
             var previousSelection = _selectedAsset;
             var previousHash = previousSelection?.Sha256;
-            _inventory = result.inventory;
-            _hierarchyRows = result.hierarchy;
-            _classRows = result.classes;
+            var previousFiles = _inventory.ToDictionary(row => row.RelativePath, StringComparer.OrdinalIgnoreCase);
+            var currentFiles = result.ToDictionary(row => row.RelativePath, StringComparer.OrdinalIgnoreCase);
+            var changedFiles = result.Where(row => !previousFiles.TryGetValue(row.RelativePath, out var prior)
+                    || prior.Size != row.Size || !string.Equals(prior.Sha256, row.Sha256, StringComparison.Ordinal))
+                .ToArray();
+            var removedFiles = previousFiles.Keys.Where(path => !currentFiles.ContainsKey(path)).ToArray();
+            var priorUnitySnapshots = new Dictionary<string, UnityAssetPreviewSnapshot?>(StringComparer.OrdinalIgnoreCase);
+            if (folder is not null)
+            {
+                foreach (var path in removedFiles)
+                {
+                    var fullPath = FullAssetPath(folder, path);
+                    _unityCatalogByFile.TryGetValue(fullPath, out var priorSnapshot);
+                    priorUnitySnapshots[fullPath] = priorSnapshot;
+                    _unityCatalogByFile.Remove(fullPath);
+                    _unityObjectChangesByFile.Remove(fullPath);
+                    _unityObjectChangeNotes.Remove(fullPath);
+                    if (priorSnapshot is not null)
+                        _unityObjectChangesByFile[fullPath] = CompareUnityObjects(priorSnapshot, null);
+                }
+                foreach (var row in changedFiles)
+                {
+                    var fullPath = FullAssetPath(folder, row.RelativePath);
+                    _unityCatalogByFile.TryGetValue(fullPath, out var priorSnapshot);
+                    priorUnitySnapshots[fullPath] = priorSnapshot;
+                    _unityCatalogByFile.Remove(fullPath);
+                    _unityObjectChangesByFile.Remove(fullPath);
+                    _unityObjectChangeNotes.Remove(fullPath);
+                }
+            }
+
+            _inventory = result;
+            _hierarchyRows = BuildAssetHierarchy(_inventory);
+            _classRows = BuildClassRows();
             _selectedAsset = previousSelection is null
                 ? null
                 : _inventory.FirstOrDefault(row => string.Equals(row.RelativePath, previousSelection.RelativePath, StringComparison.OrdinalIgnoreCase));
             foreach (var page in _pages.Keys) RefreshPage(page);
             RefreshSummary();
+
+            if (folder is not null && changedFiles.Length > 0)
+            {
+                _progress.IsVisible = true;
+                _progress.IsIndeterminate = true;
+                _progressText.Text = $"Indexing Unity files · {changedFiles.Length:N0} changed files queued";
+                var indexProgress = new Progress<UnityAssetIndexProgress>(state =>
+                {
+                    if (_disposed || request != Volatile.Read(ref _inventoryRequest) || !ReferenceEquals(_selectedFolder, folder)) return;
+                    _progress.Maximum = Math.Max(1, state.Total);
+                    _progress.Value = Math.Min(state.Completed, _progress.Maximum);
+                    _progress.IsIndeterminate = false;
+                    var percent = (int)Math.Clamp(state.Completed * 100.0 / _progress.Maximum, 0, 100);
+                    _progressText.Text = $"Indexing Unity files · {percent}% · {state.Completed:N0} of {state.Total:N0} · {state.CandidateFiles:N0} candidates · {state.IndexedObjects:N0} objects · {state.CurrentFile}";
+                });
+                var paths = changedFiles.Select(row => FullAssetPath(folder, row.RelativePath)).ToArray();
+                var scan = await _unityPreview.IndexFilesAsync(paths, indexProgress, cancellation.Token);
+                if (_disposed || request != Volatile.Read(ref _inventoryRequest) || !ReferenceEquals(_selectedFolder, folder)) return;
+                var fileChanges = AssetWatchManager.SnapshotChanges(folder)
+                    .GroupBy(change => change.RelativePath, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.OrderByDescending(change => change.When).First(), StringComparer.OrdinalIgnoreCase);
+                foreach (var (path, snapshot) in scan.Files)
+                {
+                    _unityCatalogByFile[path] = snapshot;
+                    priorUnitySnapshots.TryGetValue(path, out var priorSnapshot);
+                    var relativePath = System.IO.Path.GetRelativePath(folder.Path, path).Replace('\\', '/');
+                    fileChanges.TryGetValue(relativePath, out var latestFileChange);
+                    if (priorSnapshot is not null)
+                        _unityObjectChangesByFile[path] = CompareUnityObjects(priorSnapshot, snapshot);
+                    else if (latestFileChange?.Kind == "Added")
+                        _unityObjectChangesByFile[path] = CompareUnityObjects(null, snapshot);
+                    else if (latestFileChange?.Kind == "Modified")
+                    {
+                        var earlier = await ReadPreviousCapturedUnitySnapshotAsync(folder, relativePath, cancellation.Token);
+                        if (earlier is not null)
+                            _unityObjectChangesByFile[path] = CompareUnityObjects(earlier, snapshot);
+                        else
+                            _unityObjectChangeNotes[path] = "This file changed before PatchDiff had an object baseline. Its current contents are indexed; later edits will show object-level differences.";
+                    }
+                }
+                _hierarchyRows = BuildAssetHierarchy(_inventory);
+                _classRows = BuildClassRows();
+                if (_assetSearch.Length > 0) StartAssetSearch(_assetSearch);
+                foreach (var page in _pages.Keys) RefreshPage(page);
+                RefreshSummary();
+                _progress.IsIndeterminate = false;
+                _progress.Maximum = Math.Max(1, changedFiles.Length);
+                _progress.Value = _progress.Maximum;
+                _progressText.Text = $"Unity indexing complete · {scan.Files.Count:N0} files parsed · {scan.IndexedObjects:N0} objects · {scan.FailedFiles:N0} parse failures";
+            }
+            else if (folder is not null && removedFiles.Length > 0)
+            {
+                _hierarchyRows = BuildAssetHierarchy(_inventory);
+                _classRows = BuildClassRows();
+                RefreshPage(AssetPage.Hierarchy);
+                RefreshPage(AssetPage.Classes);
+                RefreshSummary();
+            }
+
+            if (folder is not null)
+            {
+                await RestoreDeletedAssetObjectChangesAsync(folder, currentFiles.Keys, cancellation.Token);
+                _hierarchyRows = BuildAssetHierarchy(_inventory);
+                RefreshPage(AssetPage.Hierarchy);
+            }
+
             if (_selectedAsset is null) ClearPreview();
             else if (!string.Equals(previousHash, _selectedAsset.Sha256, StringComparison.Ordinal))
             {
@@ -490,46 +953,363 @@ public sealed class AssetMonitorView : UserControl, IDisposable
                 _ = ShowPreviewAsync(_selectedAsset);
             }
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!_disposed && request == Volatile.Read(ref _inventoryRequest))
                 _summary.Text = $"Could not refresh file inventory: {ex.Message}";
         }
+        finally
+        {
+            if (ReferenceEquals(_unityIndexCancellation, cancellation)) _unityIndexCancellation = null;
+            cancellation.Dispose();
+        }
     }
+
+    static string FullAssetPath(AssetFolderWatch folder, string relativePath) => System.IO.Path.GetFullPath(System.IO.Path.Combine(folder.Path, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar)));
+
+    async Task RestoreDeletedAssetObjectChangesAsync(AssetFolderWatch folder, IEnumerable<string> currentPaths, CancellationToken cancellationToken)
+    {
+        var present = currentPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var latestDeletions = AssetWatchManager.SnapshotChanges(folder)
+            .Where(change => change.Kind == "Deleted" && !present.Contains(change.RelativePath) && IsTrackedUnityTreeFile(change.RelativePath))
+            .GroupBy(change => change.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(change => change.When).First())
+            .Where(change => !_unityObjectChangesByFile.ContainsKey(FullAssetPath(folder, change.RelativePath)))
+            .ToArray();
+        if (latestDeletions.Length == 0) return;
+
+        var history = AssetWatchManager.SnapshotChanges(folder);
+        foreach (var deletion in latestDeletions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var fullPath = FullAssetPath(folder, deletion.RelativePath);
+            var capture = history.Where(change => string.Equals(change.RelativePath, deletion.RelativePath, StringComparison.OrdinalIgnoreCase)
+                    && change.CapturedPath.Length > 0 && File.Exists(change.CapturedPath))
+                .OrderByDescending(change => change.When)
+                .FirstOrDefault();
+            if (capture is null) continue;
+            try
+            {
+                var previous = await _unityPreview.IndexFileAsync(capture.CapturedPath, cancellationToken);
+                if (previous is not null) _unityObjectChangesByFile[fullPath] = CompareUnityObjects(previous, null);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch { /* a missing or unsupported capture cannot provide an object-level deletion list */ }
+        }
+    }
+
+    static bool IsTrackedUnityTreeFile(string relativePath)
+    {
+        var name = System.IO.Path.GetFileNameWithoutExtension(relativePath);
+        if (name.StartsWith("level", StringComparison.OrdinalIgnoreCase))
+        {
+            var suffix = name[5..];
+            if (suffix.Length > 0 && suffix.All(char.IsDigit)) return true;
+        }
+        if (name.StartsWith("sharedassets", StringComparison.OrdinalIgnoreCase))
+        {
+            var suffix = name[12..];
+            if (suffix.Length > 0 && suffix.All(char.IsDigit)) return true;
+        }
+        return false;
+    }
+
+    async Task<UnityAssetPreviewSnapshot?> ReadPreviousCapturedUnitySnapshotAsync(AssetFolderWatch folder, string relativePath, CancellationToken cancellationToken)
+    {
+        var captures = AssetWatchManager.SnapshotChanges(folder)
+            .Where(change => string.Equals(change.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase)
+                && change.CapturedPath.Length > 0 && File.Exists(change.CapturedPath))
+            .OrderByDescending(change => change.When)
+            .Skip(1)
+            .ToArray();
+        if (captures.Length == 0) return null;
+        try { return await _unityPreview.IndexFileAsync(captures[0].CapturedPath, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    static Dictionary<string, UnityObjectChange> CompareUnityObjects(UnityAssetPreviewSnapshot? previous, UnityAssetPreviewSnapshot? current)
+    {
+        var oldObjects = previous?.Objects.ToDictionary(item => ObjectChangeKey(item.Key))
+            ?? new Dictionary<string, UnityAssetObjectSummary>(StringComparer.Ordinal);
+        var newObjects = current?.Objects.ToDictionary(item => ObjectChangeKey(item.Key))
+            ?? new Dictionary<string, UnityAssetObjectSummary>(StringComparer.Ordinal);
+        var changes = new Dictionary<string, UnityObjectChange>(StringComparer.Ordinal);
+        foreach (var item in newObjects.Values)
+        {
+            var id = ObjectChangeKey(item.Key);
+            if (!oldObjects.TryGetValue(id, out var oldItem))
+            {
+                changes[id] = new UnityObjectChange("Added", null, item, "Object added.");
+                continue;
+            }
+
+            var dataChanged = !string.Equals(oldItem.ContentHash, item.ContentHash, StringComparison.Ordinal);
+            var nameChanged = !string.Equals(oldItem.Name, item.Name, StringComparison.Ordinal);
+            var classChanged = !string.Equals(oldItem.ClassName, item.ClassName, StringComparison.Ordinal);
+            var sizeChanged = oldItem.Size != item.Size;
+            if (!dataChanged && !nameChanged && !classChanged && !sizeChanged) continue;
+
+            var details = new List<string>();
+            if (nameChanged) details.Add($"Name: {oldItem.Name} → {item.Name}");
+            if (classChanged) details.Add($"Class: {oldItem.ClassName} → {item.ClassName}");
+            if (sizeChanged) details.Add($"Size: {FormatSize(oldItem.Size)} → {FormatSize(item.Size)}");
+            if (dataChanged) details.Add("Serialized data changed");
+            changes[id] = new UnityObjectChange("Modified", oldItem, item, string.Join(" · ", details));
+        }
+
+        foreach (var item in oldObjects.Values)
+        {
+            var id = ObjectChangeKey(item.Key);
+            if (!newObjects.ContainsKey(id))
+                changes[id] = new UnityObjectChange("Removed", item, null, "Object removed.");
+        }
+        return changes;
+    }
+
+    static string ObjectChangeKey(UnityObjectKey key) => $"{key.FileIndex}:{key.PathId}";
+
+    List<ClassRow> BuildClassRows() => _unityCatalogByFile.Values
+        .SelectMany(file => file.Objects)
+        .GroupBy(item => item.ClassName, StringComparer.OrdinalIgnoreCase)
+        .Select(group => new ClassRow(group.Key, group.Count(), group.Sum(item => (long)item.Size)))
+        .OrderByDescending(row => row.Count)
+        .ThenBy(row => row.ClassName, StringComparer.OrdinalIgnoreCase)
+        .ToList();
 
     void RefreshSummary()
     {
         var visibleCount = _selectedFolder is null ? 0 : FilteredAssets().Count();
+        var unityObjectCount = _unityCatalogByFile.Values.Sum(file => file.Objects.Count);
         _summary.Text = _selectedFolder is null
             ? "Choose a folder to establish a baseline."
-            : $"{visibleCount:N0} files in inventory · {AssetWatchManager.ChangeCount(_selectedFolder):N0} recent changes (up to 1,000 retained) · {_selectedFolder.Path}";
+            : $"{visibleCount:N0} files in inventory · {unityObjectCount:N0} Unity objects indexed · {AssetWatchManager.ChangeCount(_selectedFolder):N0} recent changes · {_selectedFolder.Path}";
     }
 
-    static List<HierarchyRow> BuildHierarchy(IReadOnlyList<InventoryRow> inventory)
+    List<HierarchyRow> BuildAssetHierarchy(IReadOnlyList<InventoryRow> inventory)
     {
-        var rows = new List<HierarchyRow>();
-        var folderCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in inventory)
+        if (_selectedFolder is null) return new List<HierarchyRow>();
+        var currentPaths = inventory.Select(item => item.RelativePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var allPaths = currentPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (fullPath, changes) in _unityObjectChangesByFile)
         {
-            var parts = item.RelativePath.Split('/');
-            var folder = "";
+            if (!changes.Values.Any(change => change.Kind == "Removed")) continue;
+            var relative = System.IO.Path.GetRelativePath(_selectedFolder.Path, fullPath).Replace('\\', '/');
+            if (!relative.StartsWith("..", StringComparison.Ordinal)) allPaths.Add(relative);
+        }
+
+        var folderCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in allPaths)
+        {
+            var parts = path.Split('/');
+            var current = "";
             for (var i = 0; i < parts.Length - 1; i++)
             {
-                folder = i == 0 ? parts[i] : $"{folder}/{parts[i]}";
-                folderCounts[folder] = folderCounts.GetValueOrDefault(folder) + 1;
+                current = i == 0 ? parts[i] : $"{current}/{parts[i]}";
+                folderCounts[current] = folderCounts.GetValueOrDefault(current) + 1;
             }
         }
-        foreach (var (path, count) in folderCounts)
+
+        var rows = new List<HierarchyRow>();
+        var rowIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        void AddRow(HierarchyRow row)
         {
-            var depth = path.Count(c => c == '/') + 1;
-            rows.Add(new HierarchyRow(path, path.Split('/')[^1], depth, true, count));
+            if (row.ParentId is not null && rowIndexes.TryGetValue(row.ParentId, out var parentIndex))
+                rows[parentIndex] = rows[parentIndex] with { HasChildren = true };
+            rowIndexes[row.NodeId] = rows.Count;
+            rows.Add(row);
         }
-        foreach (var item in inventory)
+
+        foreach (var (path, count) in folderCounts.OrderBy(pair => pair.Key.Count(ch => ch == '/')).ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
-            var parent = System.IO.Path.GetDirectoryName(item.RelativePath)?.Replace('\\', '/') ?? "";
-            rows.Add(new HierarchyRow(item.RelativePath, System.IO.Path.GetFileName(item.RelativePath), parent.Length == 0 ? 0 : parent.Count(c => c == '/') + 1, false, 0));
+            var parent = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/') ?? "";
+            AddRow(new HierarchyRow(
+                FolderNodeId(path), parent.Length == 0 ? null : FolderNodeId(parent), path,
+                System.IO.Path.GetFileName(path), 0, true, count));
         }
-        return rows.OrderBy(row => row.RelativePath, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.IsFolder ? 0 : 1).ToList();
+
+        foreach (var relativePath in allPaths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            var parent = System.IO.Path.GetDirectoryName(relativePath)?.Replace('\\', '/') ?? "";
+            var fullPath = FullAssetPath(_selectedFolder, relativePath);
+            _unityCatalogByFile.TryGetValue(fullPath, out var snapshot);
+            _unityObjectChangesByFile.TryGetValue(fullPath, out var changes);
+            var isDeleted = !currentPaths.Contains(relativePath);
+            var summary = snapshot is not null ? $"{snapshot.Objects.Count:N0} Unity objects" : isDeleted ? "Removed file" : "";
+            var changeSummary = changes is null ? "" : SummarizeUnityChanges(changes.Values);
+            if (changeSummary.Length == 0 && _unityObjectChangeNotes.TryGetValue(fullPath, out var note)) changeSummary = "Baseline unavailable";
+            AddRow(new HierarchyRow(
+                FileNodeId(relativePath), parent.Length == 0 ? null : FolderNodeId(parent), relativePath,
+                System.IO.Path.GetFileName(relativePath), 0, false, 0,
+                SourceRelativePath: relativePath,
+                HasChildren: snapshot is not null && snapshot.Objects.Count > 0 || changes is not null && changes.Count > 0,
+                Summary: summary,
+                ChangeSummary: changeSummary,
+                ChangeDetail: _unityObjectChangeNotes.GetValueOrDefault(fullPath),
+                IsRemoved: isDeleted));
+        }
+
+        foreach (var fileRow in rows.Where(row => !row.IsFolder && row.HasChildren && _expandedHierarchyNodes.Contains(row.NodeId)).ToArray())
+            rows.AddRange(BuildUnityFileChildren(fileRow));
+
+        SetHierarchyRows(rows);
+        return rows;
+    }
+
+    List<HierarchyRow> BuildUnityFileChildren(HierarchyRow fileRow)
+    {
+        if (_selectedFolder is null || fileRow.SourceRelativePath is null) return new List<HierarchyRow>();
+        var fullPath = FullAssetPath(_selectedFolder, fileRow.SourceRelativePath);
+        _unityCatalogByFile.TryGetValue(fullPath, out var snapshot);
+        _unityObjectChangesByFile.TryGetValue(fullPath, out var changes);
+        var fileNodeId = FileNodeId(fileRow.SourceRelativePath);
+        var rows = new List<HierarchyRow> { fileRow };
+        var rowIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [fileNodeId] = 0 };
+        void AddRow(HierarchyRow row)
+        {
+            if (row.ParentId is not null && rowIndexes.TryGetValue(row.ParentId, out var parentIndex))
+                rows[parentIndex] = rows[parentIndex] with { HasChildren = true };
+            rowIndexes[row.NodeId] = rows.Count;
+            rows.Add(row);
+        }
+
+        var visibleObjectKeys = new HashSet<UnityObjectKey>();
+        void AddObject(UnityAssetObjectSummary item, string parentId)
+        {
+            visibleObjectKeys.Add(item.Key);
+            UnityObjectChange? change = null;
+            if (changes is not null) changes.TryGetValue(ObjectChangeKey(item.Key), out change);
+            AddRow(new HierarchyRow(
+                ObjectNodeId(fileRow.SourceRelativePath, item.Key), parentId,
+                $"{fileRow.SourceRelativePath}::{item.Key.FileIndex}:{item.Key.PathId}", item.Name, 0, false, 0,
+                item.Key, fileRow.SourceRelativePath, item.ClassName,
+                Summary: $"{item.ClassName} · Path ID {item.PathId} · {FormatSize(item.Size)}",
+                ChangeSummary: change?.Kind,
+                ChangeDetail: change?.Details));
+        }
+
+        if (snapshot is not null)
+        {
+            var objectsByKey = snapshot.Objects.ToDictionary(item => item.Key);
+            var sceneKeys = snapshot.SceneObjects.Select(item => item.Key).ToHashSet();
+            foreach (var sceneFile in snapshot.SceneObjects.GroupBy(item => item.FileName, StringComparer.OrdinalIgnoreCase))
+            {
+                var sceneObjects = sceneFile.ToArray();
+                var byTransform = sceneObjects.Where(item => item.TransformPathId != 0)
+                    .GroupBy(item => item.TransformPathId)
+                    .ToDictionary(group => group.Key, group => group.First());
+                var children = sceneObjects
+                    .Where(item => item.ParentTransformPathId != 0 && byTransform.ContainsKey(item.ParentTransformPathId))
+                    .GroupBy(item => item.ParentTransformPathId)
+                    .ToDictionary(group => group.Key, group => group.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+                var visited = new HashSet<UnityObjectKey>();
+                void AddSceneTree(UnitySceneObjectSummary sceneObject, string parentId)
+                {
+                    if (!visited.Add(sceneObject.Key) || !objectsByKey.TryGetValue(sceneObject.Key, out var item)) return;
+                    AddObject(item, parentId);
+                    if (sceneObject.TransformPathId == 0 || !children.TryGetValue(sceneObject.TransformPathId, out var descendants)) return;
+                    foreach (var child in descendants) AddSceneTree(child, ObjectNodeId(fileRow.SourceRelativePath, sceneObject.Key));
+                }
+
+                var roots = sceneObjects
+                    .Where(item => item.ParentTransformPathId == 0 || !byTransform.ContainsKey(item.ParentTransformPathId))
+                    .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                foreach (var item in roots) AddSceneTree(item, fileNodeId);
+                foreach (var item in sceneObjects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+                    AddSceneTree(item, fileNodeId);
+            }
+
+            foreach (var item in snapshot.Objects.Where(item => !sceneKeys.Contains(item.Key)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+                AddObject(item, fileNodeId);
+        }
+
+        if (changes is not null)
+        {
+            foreach (var change in changes.Values.Where(change => change.Kind == "Removed" && change.Previous is not null))
+            {
+                var item = change.Previous!;
+                if (!visibleObjectKeys.Add(item.Key)) continue;
+                AddRow(new HierarchyRow(
+                    ObjectNodeId(fileRow.SourceRelativePath, item.Key), fileNodeId,
+                    $"{fileRow.SourceRelativePath}::{item.Key.FileIndex}:{item.Key.PathId}", item.Name, 0, false, 0,
+                    item.Key, fileRow.SourceRelativePath, item.ClassName,
+                    Summary: $"{item.ClassName} · Path ID {item.PathId} · {FormatSize(item.Size)}",
+                    ChangeSummary: change.Kind,
+                    ChangeDetail: change.Details,
+                    IsRemoved: true));
+            }
+        }
+        return rows.Skip(1).ToList();
+    }
+
+    void SetHierarchyRows(List<HierarchyRow> rows)
+    {
+        _hierarchyRows = rows;
+        _hierarchyRoots = rows.Where(row => row.ParentId is null)
+            .OrderBy(row => row.IsFolder ? 0 : 1).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        _hierarchyChildrenByParent = rows.Where(row => row.ParentId is not null)
+            .GroupBy(row => row.ParentId!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.OrderBy(row => row.IsFolder ? 0 : 1)
+                .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray(), StringComparer.OrdinalIgnoreCase);
+        _hierarchyVisibleCount = -1;
+    }
+
+    int CountVisibleHierarchyRows()
+    {
+        if (_hierarchyVisibleCount >= 0) return _hierarchyVisibleCount;
+        var count = 0;
+        void Count(HierarchyRow row)
+        {
+            count++;
+            if (!_expandedHierarchyNodes.Contains(row.NodeId) || !_hierarchyChildrenByParent.TryGetValue(row.NodeId, out var children)) return;
+            foreach (var child in children) Count(child);
+        }
+        foreach (var root in _hierarchyRoots) Count(root);
+        _hierarchyVisibleCount = count;
+        return count;
+    }
+
+    IReadOnlyList<HierarchyRow> GetHierarchyPage(int pageIndex)
+    {
+        var start = pageIndex * PageSize;
+        var end = start + PageSize;
+        var cursor = 0;
+        var page = new List<HierarchyRow>(PageSize);
+        void AddVisible(HierarchyRow row, int depth)
+        {
+            if (cursor >= end) return;
+            if (cursor >= start) page.Add(row with { Depth = depth });
+            cursor++;
+            if (!_expandedHierarchyNodes.Contains(row.NodeId) || !_hierarchyChildrenByParent.TryGetValue(row.NodeId, out var children)) return;
+            foreach (var child in children)
+            {
+                AddVisible(child, depth + 1);
+                if (cursor >= end) break;
+            }
+        }
+        foreach (var root in _hierarchyRoots)
+        {
+            AddVisible(root, 0);
+            if (cursor >= end) break;
+        }
+        return page;
+    }
+
+    static string FolderNodeId(string path) => $"folder:{path}";
+    static string FileNodeId(string path) => $"file:{path}";
+    static string ObjectNodeId(string path, UnityObjectKey key) => $"object:{path}:{ObjectChangeKey(key)}";
+
+    static string SummarizeUnityChanges(IEnumerable<UnityObjectChange> source)
+    {
+        var counts = source.GroupBy(change => change.Kind, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var parts = new List<string>();
+        if (counts.TryGetValue("Added", out var added)) parts.Add($"{added:N0} added");
+        if (counts.TryGetValue("Modified", out var modified)) parts.Add($"{modified:N0} modified");
+        if (counts.TryGetValue("Removed", out var removed)) parts.Add($"{removed:N0} removed");
+        return string.Join(" · ", parts);
     }
 
     async Task ShowPreviewAsync(InventoryRow? row)
@@ -537,17 +1317,32 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         if (row is null || _selectedFolder is null) { if (row is null) ClearPreview(); return; }
         var folder = _selectedFolder;
         var request = Interlocked.Increment(ref _previewRequest);
+        Interlocked.Increment(ref _unityDataRequest);
         var path = System.IO.Path.Combine(folder.Path, row.RelativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
         _detailImage.Source = null;
         _previewBitmap?.Dispose(); _previewBitmap = null;
         _detailTitle.Text = row.RelativePath;
         _detailMeta.Text = $"{row.ExtensionLabel} · {row.Size:N0} bytes · SHA-256 {row.Sha256}";
         _detailHint.Text = "Loading preview…"; _detailText.Text = ""; _detailImage.IsVisible = false;
+        _unityInspector.IsVisible = false;
+        _detailTextScroll.IsVisible = true;
+        _unitySnapshot = null;
+        _selectedUnityObject = null;
         try
         {
-            var preview = await Task.Run(() => ReadPreview(path, row.Extension));
+            var preview = await ReadPreviewAsync(path, row.Extension);
             if (_disposed || request != Volatile.Read(ref _previewRequest)) return;
             _detailHint.Text = preview.Hint;
+            _unitySnapshot = preview.UnitySnapshot;
+            if (_unitySnapshot is not null)
+            {
+                _detailTextScroll.IsVisible = false;
+                _unityInspector.IsVisible = true;
+                _unityObjectData.Text = "Select an embedded object to inspect its fields.";
+                _unitySelectedObject.Text = "";
+                _unityObjectPage = 0;
+                RefreshUnityObjectRows();
+            }
             if (preview.ImageBytes is not null)
             {
                 _previewBitmap?.Dispose();
@@ -565,20 +1360,55 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         }
     }
 
-    static PreviewResult ReadPreview(string path, string extension)
+    async Task<PreviewResult> ReadPreviewAsync(string path, string extension)
+    {
+        if (UnityAssetPreviewService.LooksLikeUnityFile(path))
+        {
+            try
+            {
+                var fullPath = System.IO.Path.GetFullPath(path);
+                _unityCatalogByFile.TryGetValue(fullPath, out var snapshot);
+                snapshot ??= await _unityPreview.IndexFileAsync(path);
+                if (snapshot is not null)
+                {
+                    _unityCatalogByFile[fullPath] = snapshot;
+                    _hierarchyRows = BuildAssetHierarchy(_inventory);
+                    _classRows = BuildClassRows();
+                    if (_assetSearch.Length > 0) StartAssetSearch(_assetSearch);
+                    RefreshPage(AssetPage.Hierarchy);
+                    RefreshPage(AssetPage.Classes);
+                    var version = string.IsNullOrWhiteSpace(snapshot.Version) ? "Unity version unknown" : $"Unity {snapshot.Version}";
+                    return new PreviewResult(
+                        $"AssetStudio indexed {snapshot.Objects.Count:N0} objects · {version} · select an object to inspect its data.",
+                        "", null, snapshot);
+                }
+                var unreadable = await Task.Run(() => ReadBasicPreview(path, extension));
+                return unreadable with { Hint = $"Unity container detected, but AssetStudio found no readable objects. {unreadable.Hint}" };
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                var fallback = await Task.Run(() => ReadBasicPreview(path, extension));
+                return fallback with { Hint = $"AssetStudio could not parse this file: {ex.Message}. {fallback.Hint}" };
+            }
+        }
+
+        return await Task.Run(() => ReadBasicPreview(path, extension));
+    }
+
+    static PreviewResult ReadBasicPreview(string path, string extension)
     {
         var info = new FileInfo(path);
-        if (!info.Exists) return new PreviewResult("The file is no longer present in the monitored folder.", "", null);
+        if (!info.Exists) return new PreviewResult("The file is no longer present in the monitored folder.", "", null, null);
         var imageTypes = new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
         if (imageTypes.Contains(extension, StringComparer.OrdinalIgnoreCase) && info.Length <= 8 * 1024 * 1024)
-            return new PreviewResult("Image preview", "", File.ReadAllBytes(path));
+            return new PreviewResult("Image preview", "", File.ReadAllBytes(path), null);
         var textTypes = new[] { ".txt", ".json", ".xml", ".yaml", ".yml", ".csv", ".shader", ".cginc", ".hlsl", ".glsl", ".md", ".bytes", ".asset", ".html", ".ini", ".cfg", ".manifest", ".meta" };
         if (textTypes.Contains(extension, StringComparer.OrdinalIgnoreCase) && info.Length <= 512 * 1024)
         {
             try
             {
                 var text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
-                if (!text.Any(c => c == '\0')) return new PreviewResult("Text preview · first 512 KB maximum", text, null);
+                if (!text.Any(c => c == '\0')) return new PreviewResult("Text preview · first 512 KB maximum", text, null, null);
             }
             catch (DecoderFallbackException) { /* binary data with a text-like extension */ }
         }
@@ -588,9 +1418,81 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             _ = stream.Read(bytes, 0, bytes.Length);
         var unityContainer = new[] { ".assets", ".bundle", ".assetbundle", ".unity3d", ".resource" }.Contains(extension, StringComparer.OrdinalIgnoreCase);
         var hint = unityContainer
-            ? "Unity serialized file or bundle detected. This view shows its header bytes; listing embedded Unity objects requires a Unity asset parser."
+            ? "Unity file detected, but no objects could be listed. Showing the first 256 bytes."
             : info.Length > 16 * 1024 * 1024 ? "File is too large for an inline preview; showing the first 256 bytes." : "Binary preview · first 256 bytes.";
-        return new PreviewResult(hint, HexDump(bytes), null);
+        return new PreviewResult(hint, HexDump(bytes), null, null);
+    }
+
+    void MoveUnityObjectPage(int delta)
+    {
+        if (_unitySnapshot is null) return;
+        var pageCount = Math.Max(1, (_unitySnapshot.Objects.Count + PageSize - 1) / PageSize);
+        _unityObjectPage = Math.Clamp(_unityObjectPage + delta, 0, pageCount - 1);
+        RefreshUnityObjectRows();
+    }
+
+    void RefreshUnityObjectRows()
+    {
+        var snapshot = _unitySnapshot;
+        _unityObjects.Children.Clear();
+        if (snapshot is null)
+        {
+            _unityObjectCount.Text = "Unity objects";
+            _unityObjectPageLabel.Text = "";
+            _unityObjectsPrevious.IsEnabled = false;
+            _unityObjectsNext.IsEnabled = false;
+            return;
+        }
+
+        var count = snapshot.Objects.Count;
+        var pageCount = Math.Max(1, (count + PageSize - 1) / PageSize);
+        _unityObjectPage = Math.Clamp(_unityObjectPage, 0, pageCount - 1);
+        var pageRows = snapshot.Objects.Skip(_unityObjectPage * PageSize).Take(PageSize).ToArray();
+        _unityObjectCount.Text = $"Embedded objects · {count:N0}";
+        var start = count == 0 ? 0 : _unityObjectPage * PageSize + 1;
+        var end = Math.Min(count, (_unityObjectPage + 1) * PageSize);
+        _unityObjectPageLabel.Text = count == 0 ? "No objects" : $"{start:N0}–{end:N0}";
+        _unityObjectsPrevious.IsEnabled = _unityObjectPage > 0;
+        _unityObjectsNext.IsEnabled = _unityObjectPage + 1 < pageCount;
+        foreach (var row in pageRows) _unityObjects.Children.Add(CreateUnityObjectRow(row));
+    }
+
+    Control CreateUnityObjectRow(UnityAssetObjectSummary row)
+    {
+        var stack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        stack.Children.Add(new TextBlock { Text = row.Name, FontSize = 11, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"{row.ClassName} · Path ID {row.PathId} · {FormatSize(row.Size)}",
+            FontSize = 9, Foreground = Brush("#8491a5"), TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        var button = RowButton(stack, _selectedUnityObject?.Key == row.Key);
+        button.MinHeight = 44;
+        button.Padding = new Thickness(8, 6);
+        button.Click += async (_, _) => await ShowUnityObjectAsync(row);
+        return button;
+    }
+
+    async Task ShowUnityObjectAsync(UnityAssetObjectSummary row)
+    {
+        var snapshot = _unitySnapshot;
+        if (snapshot is null) return;
+        _selectedUnityObject = row;
+        var request = Interlocked.Increment(ref _unityDataRequest);
+        _unitySelectedObject.Text = $"{row.Name} · {row.ClassName} · Path ID {row.PathId} · {FormatSize(row.Size)}";
+        _unityObjectData.Text = "Reading parsed fields…";
+        RefreshUnityObjectRows();
+        try
+        {
+            var path = _selectedFolder is null ? null : FullAssetPath(_selectedFolder, _selectedAsset?.RelativePath ?? "");
+            var data = path is null ? null : await _unityPreview.ReadObjectDataAsync(path, row.Key);
+            if (_disposed || request != Volatile.Read(ref _unityDataRequest) || !ReferenceEquals(snapshot, _unitySnapshot)) return;
+            _unityObjectData.Text = data ?? "Object data is no longer available. Select the file again to reload it.";
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && request == Volatile.Read(ref _unityDataRequest)) _unityObjectData.Text = $"Could not read object data: {ex.Message}";
+        }
     }
 
     static string HexDump(byte[] bytes)
@@ -612,6 +1514,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     {
         Interlocked.Increment(ref _previewRequest);
         _detailTitle.Text = "Select a file to inspect it"; _detailMeta.Text = ""; _detailHint.Text = ""; _detailText.Text = "";
+        _unityInspector.IsVisible = false; _detailTextScroll.IsVisible = true;
+        _unitySnapshot = null; _selectedUnityObject = null;
+        _unityObjects.Children.Clear(); _unitySelectedObject.Text = ""; _unityObjectData.Text = "";
+        Interlocked.Increment(ref _unityDataRequest);
         _detailImage.Source = null; _detailImage.IsVisible = false;
         _previewBitmap?.Dispose(); _previewBitmap = null;
     }
@@ -659,12 +1565,15 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         _disposed = true;
         Interlocked.Increment(ref _previewRequest);
         Interlocked.Increment(ref _inventoryRequest);
+        Interlocked.Increment(ref _assetSearchRequest);
+        _assetSearchCancellation?.Cancel();
         if (_watchedChanged is not null) _manager.Watched.CollectionChanged -= _watchedChanged;
         if (_changesRecorded is not null) _manager.ChangesRecorded -= _changesRecorded;
         if (_inventoryUpdated is not null) _manager.InventoryUpdated -= _inventoryUpdated;
         if (_scanProgressChanged is not null) _manager.ScanProgressChanged -= _scanProgressChanged;
         _detailImage.Source = null;
         _previewBitmap?.Dispose(); _previewBitmap = null;
+        _ = _unityPreview.DisposeAsync();
     }
 
     enum AssetPage { Assets, Hierarchy, Classes, Changes }
@@ -675,10 +1584,23 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         public long Size => State.Size;
         public string Sha256 => State.Sha256;
     }
-    sealed record HierarchyRow(string RelativePath, string Name, int Depth, bool IsFolder, int FileCount);
-    sealed record ClassRow(string Extension, int Count, long TotalSize)
-    {
-        public string ExtensionLabel => Extension.Length == 0 ? "[no extension]" : Extension.ToUpperInvariant();
-    }
-    sealed record PreviewResult(string Hint, string Text, byte[]? ImageBytes);
+    sealed record HierarchyRow(
+        string NodeId,
+        string? ParentId,
+        string RelativePath,
+        string Name,
+        int Depth,
+        bool IsFolder,
+        int FileCount,
+        UnityObjectKey? UnityKey = null,
+        string? SourceRelativePath = null,
+        string? UnityClassName = null,
+        bool HasChildren = false,
+        string? Summary = null,
+        string? ChangeSummary = null,
+        string? ChangeDetail = null,
+        bool IsRemoved = false);
+    sealed record ClassRow(string ClassName, int Count, long TotalSize);
+    sealed record UnityObjectChange(string Kind, UnityAssetObjectSummary? Previous, UnityAssetObjectSummary? Current, string Details);
+    sealed record PreviewResult(string Hint, string Text, byte[]? ImageBytes, UnityAssetPreviewSnapshot? UnitySnapshot);
 }

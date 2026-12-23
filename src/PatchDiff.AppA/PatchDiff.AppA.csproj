@@ -8,10 +8,10 @@
     <RootNamespace>PatchDiff</RootNamespace>
     <AssemblyName>PatchDiff</AssemblyName>
     <Product>PatchDiff</Product>
-    <Version>3.0.5</Version>
-    <AssemblyVersion>3.0.5.0</AssemblyVersion>
-    <FileVersion>3.0.5</FileVersion>
-    <InformationalVersion>3.0.5</InformationalVersion>
+    <Version>3.1.0</Version>
+    <AssemblyVersion>3.1.0.0</AssemblyVersion>
+    <FileVersion>3.1.0</FileVersion>
+    <InformationalVersion>3.1.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- File icon shown in Explorer, the taskbar and shortcuts. Without this the
@@ -28,6 +28,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PatchDiff.Core\PatchDiff.Core.csproj" />
+    <ProjectReference Include="..\PatchDiff.AssetStudio\PatchDiff.AssetStudio.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\vendor\assetstudio\LICENSE" Link="AssetStudio-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
