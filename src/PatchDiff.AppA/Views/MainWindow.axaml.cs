@@ -241,10 +241,10 @@ public partial class MainWindow : Window
 
         _mgr.Watched.CollectionChanged += (_, _) => { RefreshWatchList(); UpdateFooter(); SaveAll(); };
         _assetMgr.Logged += message => Dispatcher.UIThread.Post(() => AddLog(message));
-        _assetMgr.Changed += (folder, change) => Dispatcher.UIThread.Post(() =>
+        _assetMgr.ChangesRecorded += (folder, count) => Dispatcher.UIThread.Post(() =>
         {
-            AddEvent("asset", $"ASSET {change.Kind.ToUpperInvariant()}", $"{Path.GetFileName(folder.Path)}: {change.RelativePath}", folder.Path);
-            AddLog($"Asset {change.Kind.ToLowerInvariant()}: {change.RelativePath} ({Path.GetFileName(folder.Path)})");
+            AddEvent("asset", "ASSETS CHANGED", $"{Path.GetFileName(folder.Path)}: {count:N0} file changes recorded", folder.Path);
+            AddLog($"{count:N0} asset file changes recorded in {Path.GetFileName(folder.Path)}.");
             SaveAll();
         });
         _assetMgr.Watched.CollectionChanged += (_, _) => { UpdateFooter(); SaveAll(); };

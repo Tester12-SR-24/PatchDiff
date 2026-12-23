@@ -15,6 +15,8 @@ public sealed class AssetMonitorView : UserControl
     readonly ListBox _folders = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     readonly ListBox _changes = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     readonly TextBlock _summary = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _progressText = new() { FontSize = 10, Foreground = Brush("#8290a5") };
+    readonly ProgressBar _progress = new() { Height = 5, Minimum = 0, Maximum = 1, IsVisible = false };
 
     public AssetMonitorView()
     {
@@ -52,6 +54,10 @@ public sealed class AssetMonitorView : UserControl
         var export = Button("Export HTML…", "secondary"); export.Click += async (_, _) => await Export();
         Grid.SetColumn(check, 1); Grid.SetColumn(export, 2); actions.Children.Add(heading); actions.Children.Add(check); actions.Children.Add(export);
         header.Children.Add(_summary); DockPanel.SetDock(header, Dock.Top); rightStack.Children.Add(header);
+        var progressPanel = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 8) };
+        progressPanel.Children.Add(_progressText);
+        progressPanel.Children.Add(_progress);
+        DockPanel.SetDock(progressPanel, Dock.Top); rightStack.Children.Add(progressPanel);
         _changes.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<AssetChange>((change, _) =>
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("105,95,*,Auto"), Margin = new Thickness(4, 6) };
@@ -72,7 +78,25 @@ public sealed class AssetMonitorView : UserControl
         Grid.SetRow(note, 2); root.Children.Add(note);
         Content = root;
         _manager.Watched.CollectionChanged += (_, _) => Dispatcher.UIThread.Post(Refresh);
-        _manager.Changed += (_, _) => Dispatcher.UIThread.Post(RefreshChanges);
+        _manager.ChangesRecorded += (folder, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_folders.SelectedItem, folder)) RefreshChanges();
+        });
+        _manager.ScanProgressChanged += (folder, completed, total, enumerating) => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_folders.SelectedItem, folder)) return;
+            _progress.IsVisible = true;
+            _progress.IsIndeterminate = enumerating;
+            if (enumerating)
+                _progressText.Text = "Finding files…";
+            else
+            {
+                _progress.Maximum = Math.Max(1, total);
+                _progress.Value = Math.Min(completed, _progress.Maximum);
+                _progressText.Text = total == 0 ? "Scan complete · no files found" : $"Scanning assets · {completed:N0} of {total:N0} files";
+                if (completed >= total) _progressText.Text = $"Scan complete · {total:N0} files";
+            }
+        });
         Refresh();
     }
 
@@ -104,6 +128,8 @@ public sealed class AssetMonitorView : UserControl
     void Refresh()
     {
         _folders.ItemsSource = null; _folders.ItemsSource = _manager.Watched;
+        if (_folders.SelectedItem is null && _manager.Watched.Count > 0)
+            _folders.SelectedItem = _manager.Watched[0];
         RefreshChanges();
     }
     void RefreshChanges()

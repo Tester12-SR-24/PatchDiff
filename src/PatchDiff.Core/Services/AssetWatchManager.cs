@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +13,8 @@ public sealed class AssetWatchManager : IDisposable
 {
     public static readonly AssetWatchManager Instance = new();
     public ObservableCollection<AssetFolderWatch> Watched { get; } = new();
-    public event Action<AssetFolderWatch, AssetChange>? Changed;
+    public event Action<AssetFolderWatch, int>? ChangesRecorded;
+    public event Action<AssetFolderWatch, int, int, bool>? ScanProgressChanged;
     public event Action<string>? Logged;
 
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -113,17 +115,39 @@ public sealed class AssetWatchManager : IDisposable
         _gate.Wait();
         try
         {
+            ScanProgressChanged?.Invoke(folder, 0, 0, true);
+            var files = EnumerateFiles(folder.Path).ToList();
             var current = new Dictionary<string, AssetFileState>(StringComparer.OrdinalIgnoreCase);
-            foreach (var file in EnumerateFiles(folder.Path))
+            var progressClock = Stopwatch.StartNew();
+            var done = 0;
+            foreach (var file in files)
             {
                 try
                 {
-                    using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    var hash = Convert.ToHexString(SHA256.HashData(stream));
                     var info = new FileInfo(file);
-                    current[Relative(folder.Path, file)] = new AssetFileState { Sha256 = hash, Size = info.Length, LastWriteUtc = info.LastWriteTimeUtc };
+                    var relative = Relative(folder.Path, file);
+                    string hash;
+                    if (folder.Files.TryGetValue(relative, out var previous) &&
+                        previous.Size == info.Length && previous.LastWriteUtc == info.LastWriteTimeUtc)
+                    {
+                        hash = previous.Sha256;
+                    }
+                    else
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        hash = Convert.ToHexString(SHA256.HashData(stream));
+                        info.Refresh();
+                    }
+                    current[relative] = new AssetFileState { Sha256 = hash, Size = info.Length, LastWriteUtc = info.LastWriteTimeUtc };
                 }
                 catch { /* file is being replaced; the next event or poll retries it */ }
+
+                done++;
+                if (progressClock.ElapsedMilliseconds >= 200 || done == files.Count)
+                {
+                    ScanProgressChanged?.Invoke(folder, done, files.Count, false);
+                    progressClock.Restart();
+                }
             }
 
             var events = new List<AssetChange>();
@@ -147,7 +171,6 @@ public sealed class AssetWatchManager : IDisposable
                 foreach (var change in events)
                 {
                     folder.Changes.Insert(0, change);
-                    Changed?.Invoke(folder, change);
                 }
                 while (folder.Changes.Count > MaxRecordedChanges)
                 {
@@ -158,6 +181,9 @@ public sealed class AssetWatchManager : IDisposable
                 }
                 Save(folder);
             }
+            if (events.Count > 0)
+                ChangesRecorded?.Invoke(folder, events.Count);
+            ScanProgressChanged?.Invoke(folder, files.Count, files.Count, false);
         }
         catch (Exception ex) { Logged?.Invoke($"Asset scan failed for {folder.Path}: {ex.Message}"); }
         finally { _gate.Release(); }
