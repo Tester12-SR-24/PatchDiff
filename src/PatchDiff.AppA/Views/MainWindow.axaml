@@ -85,6 +85,12 @@
                   <TextBlock Text="Compare DLLs" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
+              <Button Classes="nav" Click="OnOpenAssetMonitor">
+                <StackPanel Orientation="Horizontal" Spacing="9">
+                  <Image Source="{StaticResource IconBrowse}" Width="16" Height="16" />
+                  <TextBlock Text="Asset monitor" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
               <Button Classes="nav" Click="OnOpenReports">
                 <StackPanel Orientation="Horizontal" Spacing="9">
                   <Image Source="{StaticResource IconReport}" Width="16" Height="16" />

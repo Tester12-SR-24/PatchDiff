@@ -28,6 +28,7 @@ namespace PatchDiff;
 public partial class MainWindow : Window
 {
     readonly WatchManager _mgr = WatchManager.Instance;
+    readonly AssetWatchManager _assetMgr = AssetWatchManager.Instance;
     readonly ObservableCollection<LogEntry> _logLines = new();
     readonly Dictionary<string, AssemblyDiffResult> _lastDiffs = new(StringComparer.OrdinalIgnoreCase);
 
@@ -239,12 +240,20 @@ public partial class MainWindow : Window
                 w.Path));
 
         _mgr.Watched.CollectionChanged += (_, _) => { RefreshWatchList(); UpdateFooter(); SaveAll(); };
+        _assetMgr.Logged += message => Dispatcher.UIThread.Post(() => AddLog(message));
+        _assetMgr.Changed += (folder, change) => Dispatcher.UIThread.Post(() =>
+        {
+            AddEvent("asset", $"ASSET {change.Kind.ToUpperInvariant()}", $"{Path.GetFileName(folder.Path)}: {change.RelativePath}", folder.Path);
+            AddLog($"Asset {change.Kind.ToLowerInvariant()}: {change.RelativePath} ({Path.GetFileName(folder.Path)})");
+            SaveAll();
+        });
+        _assetMgr.Watched.CollectionChanged += (_, _) => { UpdateFooter(); SaveAll(); };
     }
 
     void UpdateFooter()
     {
         FooterText.Text =
-            $"{_mgr.Watched.Count} assemblies watching · {Timeline.Count} recent events · local data: {DisplayPath(SnapshotStore.DataRoot)}";
+            $"{_mgr.Watched.Count} assemblies · {_assetMgr.Watched.Count} asset folders · {Timeline.Count} recent events · local data: {DisplayPath(SnapshotStore.DataRoot)}";
         BuildPathRows();
         UpdateInspector();
     }
@@ -905,6 +914,10 @@ public partial class MainWindow : Window
 
     void OnShowOverview(object? sender, RoutedEventArgs e) => OpenOverviewTab();
 
+    void OnOpenAssetMonitor(object? sender, RoutedEventArgs e) => OpenAssetMonitorTab();
+
+    void OpenAssetMonitorTab() => AddTab("Assets", new AssetMonitorView(), key: "asset-monitor");
+
     void OnSearchAssemblies(object? sender, Avalonia.Controls.TextChangedEventArgs e) => RefreshWatchList();
 
     void OpenDiffTab(WatchedDll w, AssemblyDiffResult diff)
@@ -1529,6 +1542,7 @@ public partial class MainWindow : Window
         if (!_ready)
             return; // startup restore in progress — never overwrite persisted state with a half-built window
         _settings.Watched = _mgr.Watched.Select(w => w.Path).ToList();
+        _settings.AssetFolders = _assetMgr.Watched.Select(w => w.Path).ToList();
         SettingsFile.Save(_settings);
         SaveUiState();
     }
@@ -1544,6 +1558,7 @@ public partial class MainWindow : Window
             else
                 AddLog($"Watch skipped (file not found): {p}");
         }
+        _assetMgr.Restore(_settings.AssetFolders);
         LoadUiState();
     }
 

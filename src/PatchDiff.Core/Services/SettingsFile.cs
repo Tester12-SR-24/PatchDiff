@@ -6,6 +6,7 @@ namespace PatchDiff.Services;
 public sealed class StoredSettings
 {
     public List<string> Watched { get; set; } = new();
+    public List<string> AssetFolders { get; set; } = new();
     public int PollSeconds { get; set; } = 10;
     public bool BalloonOnPatch { get; set; } = true;
 
@@ -48,6 +49,7 @@ public static class SettingsFile
             // Current format: flat StoredSettings as written by Save().
             var settings = JsonSerializer.Deserialize<StoredSettings>(json, JsonOpts) ?? new StoredSettings();
             settings.Watched = (settings.Watched ?? new()).Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+            settings.AssetFolders = (settings.AssetFolders ?? new()).Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
 
             // Legacy format: { "watched": [...], "settings": { "pollSeconds": .. } }
             // Guarded so a non-object root or wrong-typed value can't throw away the flat settings above.
