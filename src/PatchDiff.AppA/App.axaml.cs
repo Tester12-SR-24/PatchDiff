@@ -4,7 +4,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using Avalonia.Media;
 using Avalonia.Threading;
 
 namespace PatchDiff;
@@ -15,9 +14,9 @@ public class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        // Crash resilience: published builds must never die silently. Route every
-        // unhandled exception through one reporter that logs to the local data
-        // directory and (for UI-thread faults) shows a dialog instead of vanishing.
+        // Background failures are written to the local crash log. Never create a
+        // dialog for an unobserved task: recurring watcher faults otherwise enqueue
+        // an unbounded number of windows and can exhaust memory during large updates.
         Dispatcher.UIThread.UnhandledException += (_, e) =>
         {
             Report("ui-thread", e.Exception);
@@ -66,47 +65,5 @@ public class App : Application
         }
         catch { /* logging must never throw */ }
 
-        try
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                var dialog = new Window
-                {
-                    Title = "PatchDiff error",
-                    Width = 460,
-                    SizeToContent = SizeToContent.Height,
-                    CanResize = false,
-                    Background = new SolidColorBrush(Avalonia.Media.Color.Parse("#131923")),
-                    Padding = new Thickness(20),
-                };
-                var panel = new StackPanel { Spacing = 10 };
-                panel.Children.Add(new TextBlock { Text = "Something went wrong", FontSize = 16, FontWeight = FontWeight.SemiBold });
-                panel.Children.Add(new TextBlock
-                {
-                    Text = $"{exception.GetType().Name}: {exception.Message}",
-                    FontSize = 10,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = new SolidColorBrush(Avalonia.Media.Color.Parse("#ffb0b6")),
-                });
-                panel.Children.Add(new TextBlock
-                {
-                    Text = "Details were written to the PatchDiff logs folder. The app keeps running; if this repeats, restart PatchDiff.",
-                    FontSize = 9,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = new SolidColorBrush(Avalonia.Media.Color.Parse("#96a2b4")),
-                });
-                var close = new Button { Content = "Close", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
-                close.Classes.Add("primary");
-                close.Click += (_, _) => dialog.Close();
-                panel.Children.Add(close);
-                dialog.Content = panel;
-                var owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-                if (owner is not null)
-                    _ = dialog.ShowDialog(owner);
-                else
-                    dialog.Show();
-            });
-        }
-        catch { /* dialog is best-effort */ }
     }
 }

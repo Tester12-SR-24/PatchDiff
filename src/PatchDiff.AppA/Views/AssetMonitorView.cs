@@ -109,8 +109,8 @@ public sealed class AssetMonitorView : UserControl
     void RefreshChanges()
     {
         var folder = _folders.SelectedItem as AssetFolderWatch ?? _manager.Watched.FirstOrDefault();
-        _changes.ItemsSource = folder?.Changes.ToArray() ?? Array.Empty<AssetChange>();
-        _summary.Text = folder is null ? "Choose a folder to establish a baseline." : $"{folder.Changes.Count:N0} recorded changes · baseline and change captures are stored locally · {folder.Path}";
+        _changes.ItemsSource = folder is null ? Array.Empty<AssetChange>() : AssetWatchManager.SnapshotChanges(folder);
+        _summary.Text = folder is null ? "Choose a folder to establish a baseline." : $"{AssetWatchManager.ChangeCount(folder):N0} recent changes (up to 1,000 retained) · baseline and change captures are stored locally · {folder.Path}";
     }
     static Border Card() => new() { Background = Brush("#141a24"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12) };
     static Button Button(string label, string cssClass) { var b = new Button { Content = label }; b.Classes.Add(cssClass); return b; }

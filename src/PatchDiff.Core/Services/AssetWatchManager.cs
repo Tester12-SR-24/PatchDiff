@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,16 +16,18 @@ public sealed class AssetWatchManager : IDisposable
     public event Action<string>? Logged;
 
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    const int MaxRecordedChanges = 1000;
     static string StoreRoot => Path.Combine(SnapshotStore.DataRoot, "AssetHistory");
     readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, System.Timers.Timer> _debounce = new(StringComparer.OrdinalIgnoreCase);
     readonly SemaphoreSlim _gate = new(1, 1);
+    readonly ConcurrentDictionary<string, byte> _scanQueued = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Timers.Timer _poll = new(10000) { AutoReset = true };
     bool _disposed;
 
     AssetWatchManager()
     {
-        _poll.Elapsed += (_, _) => { foreach (var folder in Watched.ToArray()) _ = Task.Run(() => Scan(folder)); };
+        _poll.Elapsed += (_, _) => { foreach (var folder in Watched.ToArray()) ScheduleScan(folder); };
         _poll.Start();
     }
 
@@ -35,7 +38,7 @@ public sealed class AssetWatchManager : IDisposable
             if (!Directory.Exists(path)) continue;
             var loaded = Load(path) ?? new AssetFolderWatch { Path = Path.GetFullPath(path) };
             Attach(loaded);
-            if (!loaded.BaselineCaptured) _ = Task.Run(() => Scan(loaded, initial: true));
+            if (!loaded.BaselineCaptured) ScheduleScan(loaded, initial: true);
         }
     }
 
@@ -45,7 +48,7 @@ public sealed class AssetWatchManager : IDisposable
         if (!Directory.Exists(full) || Watched.Any(w => Same(w.Path, full))) return;
         var loaded = Load(full) ?? new AssetFolderWatch { Path = full };
         Attach(loaded);
-        _ = Task.Run(() => Scan(loaded, initial: !loaded.BaselineCaptured));
+        ScheduleScan(loaded, initial: !loaded.BaselineCaptured);
     }
 
     public void Remove(AssetFolderWatch folder)
@@ -55,7 +58,20 @@ public sealed class AssetWatchManager : IDisposable
         Watched.Remove(folder);
     }
 
-    public void Recheck(AssetFolderWatch folder) => _ = Task.Run(() => Scan(folder));
+    public void Recheck(AssetFolderWatch folder) => ScheduleScan(folder);
+
+    /// <summary>At most one pending scan per folder. Watcher bursts and slow scans
+    /// coalesce into the next polling pass instead of accumulating blocked tasks.</summary>
+    void ScheduleScan(AssetFolderWatch folder, bool initial = false)
+    {
+        if (_disposed || !_scanQueued.TryAdd(folder.Path, 0)) return;
+        _ = Task.Run(() =>
+        {
+            try { Scan(folder, initial); }
+            catch (Exception ex) { try { Logged?.Invoke($"Asset scan failed for {folder.Path}: {ex}"); } catch { } }
+            finally { _scanQueued.TryRemove(folder.Path, out _); }
+        });
+    }
 
     void Attach(AssetFolderWatch folder)
     {
@@ -77,7 +93,7 @@ public sealed class AssetWatchManager : IDisposable
             watcher.EnableRaisingEvents = true;
             _watchers[folder.Path] = watcher;
             var timer = new System.Timers.Timer(700) { AutoReset = false };
-            timer.Elapsed += (_, _) => _ = Task.Run(() => Scan(folder));
+            timer.Elapsed += (_, _) => ScheduleScan(folder);
             _debounce[folder.Path] = timer;
         }
         catch (Exception ex) { Logged?.Invoke($"Asset watcher unavailable for {folder.Path}; polling remains active: {ex.Message}"); }
@@ -126,12 +142,22 @@ public sealed class AssetWatchManager : IDisposable
             folder.Files = current;
             folder.BaselineCaptured = true;
             if (initial) Logged?.Invoke($"Asset baseline captured: {folder.Path} ({current.Count:N0} files).");
-            foreach (var change in events)
+            lock (folder.SyncRoot)
             {
-                folder.Changes.Insert(0, change);
-                Changed?.Invoke(folder, change);
+                foreach (var change in events)
+                {
+                    folder.Changes.Insert(0, change);
+                    Changed?.Invoke(folder, change);
+                }
+                while (folder.Changes.Count > MaxRecordedChanges)
+                {
+                    var expired = folder.Changes[^1];
+                    folder.Changes.RemoveAt(folder.Changes.Count - 1);
+                    if (expired.CapturedPath.Length > 0)
+                        try { File.Delete(expired.CapturedPath); } catch { }
+                }
+                Save(folder);
             }
-            Save(folder);
         }
         catch (Exception ex) { Logged?.Invoke($"Asset scan failed for {folder.Path}: {ex.Message}"); }
         finally { _gate.Release(); }
@@ -157,11 +183,21 @@ public sealed class AssetWatchManager : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
         var sb = new StringBuilder("<!doctype html><html><head><meta charset=\"utf-8\"><title>Asset changes</title><style>body{font:14px Segoe UI,Arial;margin:28px;background:#10151d;color:#e8edf5}h1{font-size:24px}p{color:#9ba9bc}table{border-collapse:collapse;width:100%;margin-top:20px}th,td{text-align:left;padding:9px;border-bottom:1px solid #2a3442}th{color:#72dcd0}code{font-family:Consolas,monospace}</style></head><body>");
         sb.Append("<h1>Asset change history</h1><p>").Append(Escape(folder.Path)).Append("</p><table><tr><th>Time</th><th>Change</th><th>File</th><th>Size</th><th>SHA-256</th></tr>");
-        foreach (var item in folder.Changes.OrderBy(c => c.When))
+        foreach (var item in SnapshotChanges(folder).OrderBy(c => c.When))
             sb.Append("<tr><td>").Append(Escape(item.When.ToString("yyyy-MM-dd HH:mm:ss"))).Append("</td><td>").Append(Escape(item.Kind)).Append("</td><td><code>").Append(Escape(item.RelativePath)).Append("</code></td><td>").Append(item.Size.ToString("N0")).Append("</td><td><code>").Append(Escape(item.Sha256)).Append("</code></td></tr>");
         sb.Append("</table></body></html>");
         File.WriteAllText(outputPath, sb.ToString(), Encoding.UTF8);
         return outputPath;
+    }
+
+    public static AssetChange[] SnapshotChanges(AssetFolderWatch folder)
+    {
+        lock (folder.SyncRoot) return folder.Changes.ToArray();
+    }
+
+    public static int ChangeCount(AssetFolderWatch folder)
+    {
+        lock (folder.SyncRoot) return folder.Changes.Count;
     }
 
     static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);

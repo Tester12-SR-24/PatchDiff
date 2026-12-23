@@ -1,5 +1,7 @@
 namespace PatchDiff.Models;
 
+using System.Text.Json.Serialization;
+
 public sealed class AssetChange
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -17,6 +19,9 @@ public sealed class AssetFolderWatch
     public bool BaselineCaptured { get; set; }
     public Dictionary<string, AssetFileState> Files { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<AssetChange> Changes { get; set; } = new();
+
+    [JsonIgnore]
+    public object SyncRoot { get; } = new();
 }
 
 public sealed class AssetFileState
