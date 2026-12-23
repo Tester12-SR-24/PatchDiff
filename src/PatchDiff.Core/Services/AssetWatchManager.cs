@@ -14,7 +14,7 @@ public sealed class AssetWatchManager : IDisposable
     public static readonly AssetWatchManager Instance = new();
     public ObservableCollection<AssetFolderWatch> Watched { get; } = new();
     public event Action<AssetFolderWatch, int>? ChangesRecorded;
-    public event Action<AssetFolderWatch, int, int, bool>? ScanProgressChanged;
+    public event Action<AssetFolderWatch, int, int, string, bool>? ScanProgressChanged;
     public event Action<string>? Logged;
 
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -115,12 +115,22 @@ public sealed class AssetWatchManager : IDisposable
         _gate.Wait();
         try
         {
-            ScanProgressChanged?.Invoke(folder, 0, 0, true);
-            var files = EnumerateFiles(folder.Path).ToList();
+            var previousCount = folder.Files.Count;
             var current = new Dictionary<string, AssetFileState>(StringComparer.OrdinalIgnoreCase);
             var progressClock = Stopwatch.StartNew();
             var done = 0;
-            foreach (var file in files)
+            var visitedDirectories = 0;
+            ScanProgressChanged?.Invoke(folder, 0, 0, "Finding files · opening folder tree…", false);
+            foreach (var file in EnumerateFiles(folder.Path, (directories, filesFound) =>
+            {
+                visitedDirectories = directories;
+                if (progressClock.ElapsedMilliseconds >= 200)
+                {
+                    ScanProgressChanged?.Invoke(folder, filesFound, 0,
+                        $"Finding files · {directories:N0} folders · {filesFound:N0} files", false);
+                    progressClock.Restart();
+                }
+            }))
             {
                 try
                 {
@@ -143,9 +153,11 @@ public sealed class AssetWatchManager : IDisposable
                 catch { /* file is being replaced; the next event or poll retries it */ }
 
                 done++;
-                if (progressClock.ElapsedMilliseconds >= 200 || done == files.Count)
+                if (progressClock.ElapsedMilliseconds >= 200)
                 {
-                    ScanProgressChanged?.Invoke(folder, done, files.Count, false);
+                    var estimate = initial ? 0 : Math.Max(previousCount, done);
+                    ScanProgressChanged?.Invoke(folder, done, estimate,
+                        initial ? "Building baseline" : "Comparing files", false);
                     progressClock.Restart();
                 }
             }
@@ -183,7 +195,8 @@ public sealed class AssetWatchManager : IDisposable
             }
             if (events.Count > 0)
                 ChangesRecorded?.Invoke(folder, events.Count);
-            ScanProgressChanged?.Invoke(folder, files.Count, files.Count, false);
+            ScanProgressChanged?.Invoke(folder, done, done,
+                $"Scan complete · {done:N0} files · {visitedDirectories:N0} folders", true);
         }
         catch (Exception ex) { Logged?.Invoke($"Asset scan failed for {folder.Path}: {ex.Message}"); }
         finally { _gate.Release(); }
@@ -229,18 +242,60 @@ public sealed class AssetWatchManager : IDisposable
     static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
     static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
-    static IEnumerable<string> EnumerateFiles(string root)
+    static IEnumerable<string> EnumerateFiles(string root, Action<int, int> progress)
     {
         var pending = new Stack<string>(); pending.Push(root);
+        var directoriesVisited = 0;
+        var filesFound = 0;
         while (pending.Count > 0)
         {
             string dir = pending.Pop();
-            IEnumerable<string> dirs, files;
-            try { dirs = Directory.EnumerateDirectories(dir).ToArray(); files = Directory.EnumerateFiles(dir).ToArray(); }
-            catch { continue; }
-            foreach (var sub in dirs) pending.Push(sub);
-            foreach (var file in files) yield return file;
+            directoriesVisited++;
+            progress(directoriesVisited, filesFound);
+            foreach (var sub in SafeEnumerate(dir, directories: true))
+            {
+                try
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) == 0)
+                        pending.Push(sub);
+                }
+                catch { /* a deleted or inaccessible directory is retried on the next scan */ }
+            }
+            foreach (var file in SafeEnumerate(dir, directories: false))
+            {
+                filesFound++;
+                progress(directoriesVisited, filesFound);
+                yield return file;
+            }
         }
+    }
+
+    static IEnumerable<string> SafeEnumerate(string directory, bool directories)
+    {
+        IEnumerator<string>? iterator;
+        try
+        {
+            iterator = (directories ? Directory.EnumerateDirectories(directory) : Directory.EnumerateFiles(directory)).GetEnumerator();
+        }
+        catch { yield break; }
+
+        try
+        {
+            while (TryMoveNext(iterator, out var value))
+                yield return value;
+        }
+        finally { iterator.Dispose(); }
+    }
+
+    static bool TryMoveNext(IEnumerator<string> iterator, out string value)
+    {
+        try
+        {
+            if (iterator.MoveNext()) { value = iterator.Current; return true; }
+        }
+        catch { /* ignore files or folders removed during a scan */ }
+        value = "";
+        return false;
     }
     static string FolderStore(string path) => Path.Combine(StoreRoot, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())))[..16]);
     static string Manifest(string path) => Path.Combine(FolderStore(path), "manifest.json");

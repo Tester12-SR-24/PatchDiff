@@ -700,6 +700,8 @@ public partial class MainWindow : Window
     {
         if (oldContent is Control oldCtl && TabHost.Children.Contains(oldCtl))
             TabHost.Children.Remove(oldCtl);
+        if (!ReferenceEquals(oldContent, newContent) && oldContent is IDisposable disposable)
+            disposable.Dispose();
         if (newContent is Control newCtl && !TabHost.Children.Contains(newCtl))
             TabHost.Children.Add(newCtl);
         SyncTabVisibility();
@@ -722,6 +724,8 @@ public partial class MainWindow : Window
         }
         if (tab.Content is Control c)
             TabHost.Children.Remove(c);
+        if (tab.Content is IDisposable disposable)
+            disposable.Dispose();
         if (!ReferenceEquals(tab.Content, WorkTabs.SelectedItem))
             WorkTabs.SelectedItem = tab;
         WorkTabs.Items.Remove(tab);

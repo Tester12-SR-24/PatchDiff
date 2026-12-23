@@ -5,11 +5,12 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using PatchDiff.Models;
 using PatchDiff.Services;
+using System.Collections.Specialized;
 
 namespace PatchDiff.Views;
 
 /// <summary>Folder watch list and recorded asset changes.</summary>
-public sealed class AssetMonitorView : UserControl
+public sealed class AssetMonitorView : UserControl, IDisposable
 {
     readonly AssetWatchManager _manager = AssetWatchManager.Instance;
     readonly ListBox _folders = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
@@ -17,6 +18,10 @@ public sealed class AssetMonitorView : UserControl
     readonly TextBlock _summary = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _progressText = new() { FontSize = 10, Foreground = Brush("#8290a5") };
     readonly ProgressBar _progress = new() { Height = 5, Minimum = 0, Maximum = 1, IsVisible = false };
+    NotifyCollectionChangedEventHandler? _watchedChanged;
+    Action<AssetFolderWatch, int>? _changesRecorded;
+    Action<AssetFolderWatch, int, int, string, bool>? _scanProgressChanged;
+    bool _disposed;
 
     public AssetMonitorView()
     {
@@ -77,26 +82,41 @@ public sealed class AssetMonitorView : UserControl
         var note = new TextBlock { Text = "Unity bundles, serialized files and other binaries are tracked by file hash and captured as opaque files. Use an asset browser such as AssetStudio to inspect their contents.", FontSize = 10, Foreground = Brush("#748197"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 10, 2, 0) };
         Grid.SetRow(note, 2); root.Children.Add(note);
         Content = root;
-        _manager.Watched.CollectionChanged += (_, _) => Dispatcher.UIThread.Post(Refresh);
-        _manager.ChangesRecorded += (folder, _) => Dispatcher.UIThread.Post(() =>
+        _watchedChanged = (_, _) => Dispatcher.UIThread.Post(() => { if (!_disposed) Refresh(); });
+        _changesRecorded = (folder, _) => Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             if (ReferenceEquals(_folders.SelectedItem, folder)) RefreshChanges();
         });
-        _manager.ScanProgressChanged += (folder, completed, total, enumerating) => Dispatcher.UIThread.Post(() =>
+        _scanProgressChanged = (folder, completed, total, status, finished) => Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             if (!ReferenceEquals(_folders.SelectedItem, folder)) return;
             _progress.IsVisible = true;
-            _progress.IsIndeterminate = enumerating;
-            if (enumerating)
-                _progressText.Text = "Finding files…";
+            _progress.IsIndeterminate = !finished && total <= 0;
+            if (finished)
+            {
+                _progress.Maximum = Math.Max(1, total);
+                _progress.Value = _progress.Maximum;
+                _progressText.Text = status;
+            }
+            else if (total <= 0)
+            {
+                _progressText.Text = status.Contains(" · ", StringComparison.Ordinal)
+                    ? status
+                    : $"{status} · {completed:N0} files processed";
+            }
             else
             {
                 _progress.Maximum = Math.Max(1, total);
                 _progress.Value = Math.Min(completed, _progress.Maximum);
-                _progressText.Text = total == 0 ? "Scan complete · no files found" : $"Scanning assets · {completed:N0} of {total:N0} files";
-                if (completed >= total) _progressText.Text = $"Scan complete · {total:N0} files";
+                var percent = (int)Math.Clamp(completed * 100.0 / _progress.Maximum, 0, 100);
+                _progressText.Text = $"{status} · {percent}% · {completed:N0} of about {total:N0} files";
             }
         });
+        _manager.Watched.CollectionChanged += _watchedChanged;
+        _manager.ChangesRecorded += _changesRecorded;
+        _manager.ScanProgressChanged += _scanProgressChanged;
         Refresh();
     }
 
@@ -141,4 +161,13 @@ public sealed class AssetMonitorView : UserControl
     static Border Card() => new() { Background = Brush("#141a24"), BorderBrush = Brush("#283142"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12) };
     static Button Button(string label, string cssClass) { var b = new Button { Content = label }; b.Classes.Add(cssClass); return b; }
     static IBrush Brush(string value) => new SolidColorBrush(Color.Parse(value));
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_watchedChanged is not null) _manager.Watched.CollectionChanged -= _watchedChanged;
+        if (_changesRecorded is not null) _manager.ChangesRecorded -= _changesRecorded;
+        if (_scanProgressChanged is not null) _manager.ScanProgressChanged -= _scanProgressChanged;
+    }
 }
