@@ -16,20 +16,22 @@ namespace PatchDiff.Views;
 /// <summary>Asset inventory, file/folder hierarchy, file classes and recorded changes.</summary>
 public sealed class AssetMonitorView : UserControl, IDisposable
 {
-    const int PageSize = 60;
+    const int PageSize = 40;
     readonly AssetWatchManager _manager = AssetWatchManager.Instance;
     readonly ListBox _folders = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    readonly ListBox _assets = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    readonly ListBox _history = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    readonly ListBox _hierarchy = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    readonly ListBox _classes = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+    readonly StackPanel _assets = new() { Spacing = 4 };
+    readonly StackPanel _history = new() { Spacing = 4 };
+    readonly StackPanel _hierarchy = new() { Spacing = 4 };
+    readonly StackPanel _classes = new() { Spacing = 4 };
     readonly Grid _pageHost = new();
     readonly Dictionary<AssetPage, Control> _pages = new();
     readonly Dictionary<AssetPage, int> _pageNumbers = new();
     readonly Dictionary<AssetPage, TextBlock> _pageLabels = new();
+    readonly Dictionary<AssetPage, ScrollViewer> _pageScrollers = new();
     readonly Dictionary<AssetPage, Button> _previousButtons = new();
     readonly Dictionary<AssetPage, Button> _nextButtons = new();
     readonly Dictionary<AssetPage, Button> _tabButtons = new();
+    readonly Dictionary<string, Button> _assetButtons = new(StringComparer.OrdinalIgnoreCase);
     readonly TextBlock _heading = new() { Text = "Asset list", FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _summary = new() { FontSize = 11, Foreground = Brush("#95a3b7"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _progressText = new() { FontSize = 10, Foreground = Brush("#8290a5") };
@@ -47,10 +49,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
     string? _classFilter;
     string? _exactAssetPath;
     AssetPage _selectedPage;
+    InventoryRow? _selectedAsset;
     Bitmap? _previewBitmap;
     int _previewRequest;
     int _inventoryRequest;
-    bool _refreshing;
     bool _disposed;
     NotifyCollectionChangedEventHandler? _watchedChanged;
     Action<AssetFolderWatch, int>? _changesRecorded;
@@ -105,7 +107,6 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         AddTab(tabStrip, AssetPage.Changes, "Changes");
         DockPanel.SetDock(tabStrip, Dock.Top); rightStack.Children.Add(tabStrip);
 
-        ConfigureTemplates();
         AddPagedPage(AssetPage.Assets, BuildAssetPage());
         AddPagedPage(AssetPage.Hierarchy, _hierarchy);
         AddPagedPage(AssetPage.Classes, _classes);
@@ -169,7 +170,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         var listPanel = new DockPanel();
         var filterRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Margin = new Thickness(0, 0, 0, 6) };
         var all = Button("All assets", "toolbar");
-        all.Click += (_, _) => { _folderFilter = null; _classFilter = null; _exactAssetPath = null; _pageNumbers[AssetPage.Assets] = 0; RefreshPage(AssetPage.Assets); };
+        all.Click += (_, _) => { _folderFilter = null; _classFilter = null; _exactAssetPath = null; _selectedAsset = null; ClearPreview(); _pageNumbers[AssetPage.Assets] = 0; RefreshPage(AssetPage.Assets); };
         filterRow.Children.Add(all); DockPanel.SetDock(filterRow, Dock.Top); listPanel.Children.Add(filterRow);
         listPanel.Children.Add(CreatePagedList(AssetPage.Assets, _assets));
         var listBorder = Card(); listBorder.Child = listPanel; Grid.SetColumn(listBorder, 0); grid.Children.Add(listBorder);
@@ -182,14 +183,20 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         DockPanel.SetDock(_detailImage, Dock.Top); detailPanel.Children.Add(_detailImage);
         detailPanel.Children.Add(new ScrollViewer { Content = _detailText, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
         inspector.Child = detailPanel; Grid.SetColumn(inspector, 1); grid.Children.Add(inspector);
-        _assets.SelectionChanged += async (_, _) => await ShowPreviewAsync(_assets.SelectedItem as InventoryRow);
         return grid;
     }
 
-    Control CreatePagedList(AssetPage page, ListBox list)
+    Control CreatePagedList(AssetPage page, StackPanel list)
     {
         var grid = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
-        Grid.SetRow(list, 0); grid.Children.Add(list);
+        var scroll = new ScrollViewer
+        {
+            Content = list,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+        };
+        _pageScrollers[page] = scroll;
+        Grid.SetRow(scroll, 0); grid.Children.Add(scroll);
         var pager = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 7, Margin = new Thickness(0, 7, 0, 0) };
         var previous = Button("‹ Newer", "toolbar");
         var label = new TextBlock { FontSize = 10, Foreground = Brush("#8491a5"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -203,7 +210,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     void AddPagedPage(AssetPage page, Control pageContent)
     {
-        Control content = pageContent is ListBox list ? CreatePagedList(page, list) : pageContent;
+        Control content = pageContent is StackPanel list ? CreatePagedList(page, list) : pageContent;
         content.IsVisible = false;
         _pages[page] = content;
         _pageHost.Children.Add(content);
@@ -233,12 +240,14 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             AssetPage.Classes => "Asset Classes · grouped by extension",
             _ => "Recorded changes",
         };
+        _pageScrollers[page].Offset = new Vector(0, 0);
         RefreshPage(page);
     }
 
     void MovePage(AssetPage page, int delta)
     {
         _pageNumbers[page] = Math.Max(0, _pageNumbers.GetValueOrDefault(page) + delta);
+        _pageScrollers[page].Offset = new Vector(0, 0);
         RefreshPage(page);
     }
 
@@ -263,16 +272,32 @@ public sealed class AssetMonitorView : UserControl, IDisposable
             AssetPage.Classes => _classes,
             _ => _history,
         };
-        _refreshing = true;
-        list.SelectedItem = null;
-        list.ItemsSource = snapshot.Skip(index * PageSize).Take(PageSize).ToArray();
-        _refreshing = false;
+        if (page == AssetPage.Assets) _assetButtons.Clear();
+        list.Children.Clear();
+        var pageRows = snapshot.Skip(index * PageSize).Take(PageSize).ToArray();
+        if (pageRows.Length == 0)
+            list.Children.Add(new TextBlock
+            {
+                Text = page == AssetPage.Changes ? "No recorded changes yet." : "No files to show.",
+                FontSize = 12, Foreground = Brush("#7f8da2"), Margin = new Thickness(12, 18),
+            });
+        else
+            foreach (var item in pageRows) list.Children.Add(CreatePageRow(page, item));
         var start = snapshot.Length == 0 ? 0 : index * PageSize + 1;
         var end = Math.Min(snapshot.Length, (index + 1) * PageSize);
         _pageLabels[page].Text = snapshot.Length == 0 ? "No items" : $"{start:N0}–{end:N0} of {snapshot.Length:N0}";
         _previousButtons[page].IsEnabled = index > 0;
         _nextButtons[page].IsEnabled = index + 1 < pageCount;
     }
+
+    Control CreatePageRow(AssetPage page, object item) => (page, item) switch
+    {
+        (AssetPage.Assets, InventoryRow row) => CreateAssetRow(row),
+        (AssetPage.Hierarchy, HierarchyRow row) => CreateHierarchyRow(row),
+        (AssetPage.Classes, ClassRow row) => CreateClassRow(row),
+        (AssetPage.Changes, AssetChange change) => CreateHistoryRow(change),
+        _ => new Border(),
+    };
 
     IEnumerable<InventoryRow> FilteredAssets()
     {
@@ -286,71 +311,118 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         return rows;
     }
 
-    void ConfigureTemplates()
+    Control CreateAssetRow(InventoryRow row)
     {
-        _assets.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<InventoryRow>((row, _) =>
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        var stack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        stack.Children.Add(new TextBlock { Text = row.RelativePath, FontSize = 13, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
+        stack.Children.Add(new TextBlock { Text = $"{row.ExtensionLabel} · {FormatSize(row.Size)}", FontSize = 10, Foreground = Brush("#99a8bd") });
+        grid.Children.Add(stack);
+        grid.Children.Add(new TextBlock { Text = row.Sha256[..Math.Min(8, row.Sha256.Length)], FontSize = 10, Foreground = Brush("#7d8da3"), VerticalAlignment = VerticalAlignment.Center });
+        var button = RowButton(grid, ReferenceEquals(_selectedAsset, row));
+        _assetButtons[row.RelativePath] = button;
+        button.Click += async (_, _) =>
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(5, 6) };
-            var stack = new StackPanel { Spacing = 2 };
-            stack.Children.Add(new TextBlock { Text = row.RelativePath, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
-            stack.Children.Add(new TextBlock { Text = $"{row.ExtensionLabel} · {row.Size:N0} bytes", FontSize = 9, Foreground = Brush("#8491a5") });
-            grid.Children.Add(stack);
-            grid.Children.Add(new TextBlock { Text = row.Sha256[..Math.Min(8, row.Sha256.Length)], FontSize = 9, Foreground = Brush("#748197"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
-            return new Border { BorderBrush = Brush("#25303d"), BorderThickness = new Thickness(0, 0, 0, 1), Child = grid };
-        });
-        _history.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<AssetChange>((change, _) =>
-        {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("100,80,*,Auto"), Margin = new Thickness(4, 6) };
-            grid.Children.Add(new TextBlock { Text = change.When.ToString("yyyy-MM-dd HH:mm:ss"), FontSize = 9, Foreground = Brush("#7d8ba0"), VerticalAlignment = VerticalAlignment.Center });
-            var kind = new TextBlock { Text = change.Kind.ToUpperInvariant(), FontSize = 9, FontWeight = FontWeight.Bold, Foreground = change.Kind == "Deleted" ? Brush("#f08e97") : change.Kind == "Added" ? Brush("#6dda9f") : Brush("#e5b567"), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(kind, 1); grid.Children.Add(kind);
-            var file = new StackPanel { Spacing = 2 };
-            file.Children.Add(new TextBlock { Text = change.RelativePath, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
-            file.Children.Add(new TextBlock { Text = change.Sha256.Length > 0 ? $"SHA-256 {change.Sha256[..Math.Min(16, change.Sha256.Length)]} · {change.Size:N0} bytes" : "", FontSize = 9, Foreground = Brush("#748197") });
-            Grid.SetColumn(file, 2); grid.Children.Add(file);
-            var cap = new TextBlock { Text = change.CapturedPath.Length > 0 ? "CAPTURED" : "", FontSize = 9, Foreground = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(cap, 3); grid.Children.Add(cap);
-            return new Border { BorderBrush = Brush("#25303d"), BorderThickness = new Thickness(0, 0, 0, 1), Child = grid };
-        });
-        _hierarchy.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<HierarchyRow>((row, _) =>
-            new Border
+            _selectedAsset = row;
+            foreach (var (path, assetButton) in _assetButtons)
             {
-                BorderBrush = Brush("#25303d"), BorderThickness = new Thickness(0, 0, 0, 1),
-                Child = new TextBlock { Text = $"{(row.IsFolder ? "▸" : "•")}  {row.Name}{(row.IsFolder ? $"  ({row.FileCount:N0})" : "")}", Margin = new Thickness(7 + row.Depth * 15, 7, 4, 7), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis },
-            });
-        _classes.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<ClassRow>((row, _) =>
-        {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 12, Margin = new Thickness(7, 8) };
-            grid.Children.Add(new TextBlock { Text = row.ExtensionLabel, FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-            var count = new TextBlock { Text = $"{row.Count:N0} files", FontSize = 10, Foreground = Brush("#9aa8bb"), VerticalAlignment = VerticalAlignment.Center };
-            var size = new TextBlock { Text = FormatSize(row.TotalSize), FontSize = 10, Foreground = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(count, 1); Grid.SetColumn(size, 2); grid.Children.Add(count); grid.Children.Add(size);
-            return new Border { BorderBrush = Brush("#25303d"), BorderThickness = new Thickness(0, 0, 0, 1), Child = grid };
-        });
-        _hierarchy.SelectionChanged += (_, _) =>
-        {
-            if (_refreshing || _hierarchy.SelectedItem is not HierarchyRow row) return;
-            _classFilter = null;
-            _exactAssetPath = row.IsFolder ? null : row.RelativePath;
-            _folderFilter = row.IsFolder && row.RelativePath.Length > 0 ? row.RelativePath + "/" : null;
-            _pageNumbers[AssetPage.Assets] = 0;
-            ShowPage(AssetPage.Assets);
-            if (!row.IsFolder)
-            {
-                var index = _inventory.FindIndex(f => string.Equals(f.RelativePath, row.RelativePath, StringComparison.OrdinalIgnoreCase));
-                if (index >= 0)
-                {
-                    _pageNumbers[AssetPage.Assets] = index / PageSize;
-                    RefreshPage(AssetPage.Assets);
-                    _assets.SelectedItem = FilteredAssets().FirstOrDefault();
-                }
+                var selected = string.Equals(path, row.RelativePath, StringComparison.OrdinalIgnoreCase);
+                assetButton.Background = Brush(selected ? "#203442" : "#171f2a");
+                assetButton.BorderBrush = Brush(selected ? "#4faaa9" : "#293444");
             }
+            await ShowPreviewAsync(row);
         };
-        _classes.SelectionChanged += (_, _) =>
+        return button;
+    }
+
+    Control CreateHierarchyRow(HierarchyRow row)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 9 };
+        grid.Children.Add(new TextBlock { Text = row.IsFolder ? "▸" : "•", FontSize = 14, Foreground = row.IsFolder ? Brush("#72dcd0") : Brush("#7e8da3"), VerticalAlignment = VerticalAlignment.Center });
+        var name = new TextBlock { Text = row.Name, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(row.Depth * 14, 0, 0, 0) };
+        Grid.SetColumn(name, 1); grid.Children.Add(name);
+        var count = new TextBlock { Text = row.IsFolder ? $"{row.FileCount:N0} files" : "", FontSize = 10, Foreground = Brush("#8e9db2"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(count, 2); grid.Children.Add(count);
+        var button = RowButton(grid);
+        button.Click += (_, _) => SelectHierarchyRow(row);
+        return button;
+    }
+
+    Control CreateClassRow(ClassRow row)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 14 };
+        grid.Children.Add(new TextBlock { Text = row.ExtensionLabel, FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var count = new TextBlock { Text = $"{row.Count:N0} files", FontSize = 11, Foreground = Brush("#a3b0c2"), VerticalAlignment = VerticalAlignment.Center };
+        var size = new TextBlock { Text = FormatSize(row.TotalSize), FontSize = 11, Foreground = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(count, 1); Grid.SetColumn(size, 2); grid.Children.Add(count); grid.Children.Add(size);
+        var button = RowButton(grid);
+        button.Click += (_, _) =>
         {
-            if (_refreshing || _classes.SelectedItem is not ClassRow row) return;
-            _folderFilter = null; _exactAssetPath = null; _classFilter = row.Extension; _pageNumbers[AssetPage.Assets] = 0; ShowPage(AssetPage.Assets);
+            _folderFilter = null; _exactAssetPath = null; _classFilter = row.Extension; _selectedAsset = null;
+            _pageNumbers[AssetPage.Assets] = 0; ShowPage(AssetPage.Assets);
         };
+        return button;
+    }
+
+    Control CreateHistoryRow(AssetChange change)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("130,85,*,Auto"), ColumnSpacing = 10 };
+        grid.Children.Add(new TextBlock { Text = change.When.ToString("yyyy-MM-dd HH:mm:ss"), FontSize = 10, Foreground = Brush("#8998ad"), VerticalAlignment = VerticalAlignment.Center });
+        var kind = new TextBlock
+        {
+            Text = change.Kind.ToUpperInvariant(), FontSize = 10, FontWeight = FontWeight.Bold,
+            Foreground = change.Kind == "Deleted" ? Brush("#f08e97") : change.Kind == "Added" ? Brush("#6dda9f") : Brush("#e5b567"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(kind, 1); grid.Children.Add(kind);
+        var file = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        file.Children.Add(new TextBlock { Text = change.RelativePath, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+        file.Children.Add(new TextBlock { Text = change.Sha256.Length > 0 ? $"SHA-256 {change.Sha256[..Math.Min(16, change.Sha256.Length)]} · {FormatSize(change.Size)}" : "", FontSize = 10, Foreground = Brush("#7f8da2") });
+        Grid.SetColumn(file, 2); grid.Children.Add(file);
+        var captured = new TextBlock { Text = change.CapturedPath.Length > 0 ? "CAPTURED" : "", FontSize = 9, Foreground = Brush("#72dcd0"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(captured, 3); grid.Children.Add(captured);
+        return new Border
+        {
+            Background = Brush("#171f2a"), BorderBrush = Brush("#293444"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10), MinHeight = 54, Child = grid,
+        };
+    }
+
+    static Button RowButton(Control content, bool selected = false) => new()
+    {
+        Content = content,
+        Classes = { "assetRow" },
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        Padding = new Thickness(12, 10),
+        MinHeight = 54,
+        Background = Brush(selected ? "#203442" : "#171f2a"),
+        BorderBrush = Brush(selected ? "#4faaa9" : "#293444"),
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(6),
+    };
+
+    void SelectHierarchyRow(HierarchyRow row)
+    {
+        _classFilter = null;
+        _exactAssetPath = row.IsFolder ? null : row.RelativePath;
+        _folderFilter = row.IsFolder && row.RelativePath.Length > 0 ? row.RelativePath + "/" : null;
+        _selectedAsset = null;
+        _pageNumbers[AssetPage.Assets] = 0;
+        ShowPage(AssetPage.Assets);
+        if (row.IsFolder) return;
+        _pageNumbers[AssetPage.Assets] = 0;
+        RefreshPage(AssetPage.Assets);
+        var selected = FilteredAssets().FirstOrDefault();
+        if (selected is not null)
+        {
+            _selectedAsset = selected;
+            if (_assetButtons.TryGetValue(selected.RelativePath, out var button))
+            {
+                button.Background = Brush("#203442");
+                button.BorderBrush = Brush("#4faaa9");
+            }
+            _ = ShowPreviewAsync(selected);
+        }
     }
 
     void RefreshFolders()
@@ -370,21 +442,23 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         _progress.IsVisible = false;
         _progressText.Text = "";
         _folderFilter = null; _classFilter = null; _exactAssetPath = null;
+        _selectedAsset = null;
+        _inventory.Clear(); _hierarchyRows.Clear(); _classRows.Clear();
+        ClearPreview();
         _ = RefreshInventoryAsync(folder);
         _pageNumbers.Clear();
         foreach (var page in _pages.Keys) RefreshPage(page);
-        if (folder is null) ClearPreview();
     }
 
     async Task RefreshInventoryAsync(AssetFolderWatch? folder)
     {
         var request = Interlocked.Increment(ref _inventoryRequest);
-        var source = folder?.Files;
         _summary.Text = folder is null ? "Choose a folder to establish a baseline." : "Refreshing file inventory…";
         try
         {
             var result = await Task.Run(() =>
             {
+                var source = folder is null ? null : AssetWatchManager.SnapshotFiles(folder);
                 var inventory = source is null
                     ? new List<InventoryRow>()
                     : source.Select(pair => new InventoryRow(pair.Key, pair.Value)).OrderBy(row => row.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
@@ -395,11 +469,26 @@ public sealed class AssetMonitorView : UserControl, IDisposable
                 return (inventory, hierarchy, classes);
             });
             if (_disposed || request != Volatile.Read(ref _inventoryRequest) || !ReferenceEquals(_selectedFolder, folder)) return;
+            var previousSelection = _selectedAsset;
+            var previousHash = previousSelection?.Sha256;
             _inventory = result.inventory;
             _hierarchyRows = result.hierarchy;
             _classRows = result.classes;
+            _selectedAsset = previousSelection is null
+                ? null
+                : _inventory.FirstOrDefault(row => string.Equals(row.RelativePath, previousSelection.RelativePath, StringComparison.OrdinalIgnoreCase));
             foreach (var page in _pages.Keys) RefreshPage(page);
             RefreshSummary();
+            if (_selectedAsset is null) ClearPreview();
+            else if (!string.Equals(previousHash, _selectedAsset.Sha256, StringComparison.Ordinal))
+            {
+                if (_assetButtons.TryGetValue(_selectedAsset.RelativePath, out var button))
+                {
+                    button.Background = Brush("#203442");
+                    button.BorderBrush = Brush("#4faaa9");
+                }
+                _ = ShowPreviewAsync(_selectedAsset);
+            }
         }
         catch (Exception ex)
         {
@@ -423,9 +512,10 @@ public sealed class AssetMonitorView : UserControl, IDisposable
         foreach (var item in inventory)
         {
             var parts = item.RelativePath.Split('/');
+            var folder = "";
             for (var i = 0; i < parts.Length - 1; i++)
             {
-                var folder = string.Join('/', parts.Take(i + 1));
+                folder = i == 0 ? parts[i] : $"{folder}/{parts[i]}";
                 folderCounts[folder] = folderCounts.GetValueOrDefault(folder) + 1;
             }
         }
@@ -444,7 +534,7 @@ public sealed class AssetMonitorView : UserControl, IDisposable
 
     async Task ShowPreviewAsync(InventoryRow? row)
     {
-        if (_refreshing || row is null || _selectedFolder is null) { if (row is null) ClearPreview(); return; }
+        if (row is null || _selectedFolder is null) { if (row is null) ClearPreview(); return; }
         var folder = _selectedFolder;
         var request = Interlocked.Increment(ref _previewRequest);
         var path = System.IO.Path.Combine(folder.Path, row.RelativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));

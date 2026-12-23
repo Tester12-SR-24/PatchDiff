@@ -94,6 +94,10 @@
     <Style Selector="Button.toolbar.danger">
       <Setter Property="Foreground" Value="#ff9ba2" />
     </Style>
+    <Style Selector="Button.assetRow:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#202b39" />
+      <Setter Property="BorderBrush" Value="#405064" />
+    </Style>
     <Style Selector="Button.link">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
